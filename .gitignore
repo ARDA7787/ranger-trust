@@ -1,0 +1,24 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.hypothesis/
+dist/
+build/
+*.egg-info/
+
+# local runtime state (databases, generated dev keys, evidence logs)
+.warpy/
+*.db
+*.db-wal
+*.db-shm
+*.pem
+
+# editor / tool folders
+.qodo/
+.vscode/
+.idea/
+.DS_Store
+
+# source PRD stays local (not published)
+Enterprise_AI_Agent_Governance_PRD-2.pdf

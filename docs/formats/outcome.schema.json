@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ARDA7787/ranger-trust/docs/formats/outcome.schema.json",
+  "description": "Something that happened to an operation after its decision.",
+  "properties": {
+    "outcome_id": {
+      "title": "Outcome Id",
+      "type": "string"
+    },
+    "tenant": {
+      "title": "Tenant",
+      "type": "string"
+    },
+    "boundary_id": {
+      "title": "Boundary Id",
+      "type": "string"
+    },
+    "operation_id": {
+      "title": "Operation Id",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "dispatched",
+        "confirmed",
+        "failed",
+        "outcome_unknown",
+        "cancelled",
+        "cancel_failed"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "at": {
+      "title": "At",
+      "type": "number"
+    },
+    "detail": {
+      "additionalProperties": true,
+      "default": {},
+      "title": "Detail",
+      "type": "object"
+    },
+    "receipt": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Receipt"
+    }
+  },
+  "required": [
+    "outcome_id",
+    "tenant",
+    "boundary_id",
+    "operation_id",
+    "status",
+    "at"
+  ],
+  "title": "Outcome",
+  "type": "object"
+}

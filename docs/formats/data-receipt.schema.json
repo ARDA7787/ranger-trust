@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ARDA7787/ranger-trust/docs/formats/data-receipt.schema.json",
+  "description": "Receipt the data boundary returns with every allowed read (CONTRACTS \u00a76), also stored in Outcome.receipt.",
+  "properties": {
+    "read_operation_id": {
+      "title": "Read Operation Id",
+      "type": "string"
+    },
+    "parent_operation_id": {
+      "title": "Parent Operation Id",
+      "type": "string"
+    },
+    "query_id": {
+      "title": "Query Id",
+      "type": "string"
+    },
+    "dataset": {
+      "title": "Dataset",
+      "type": "string"
+    },
+    "row_count": {
+      "title": "Row Count",
+      "type": "integer"
+    },
+    "masked_fields": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Masked Fields",
+      "type": "array"
+    },
+    "decided_at": {
+      "title": "Decided At",
+      "type": "number"
+    }
+  },
+  "required": [
+    "read_operation_id",
+    "parent_operation_id",
+    "query_id",
+    "dataset",
+    "row_count",
+    "masked_fields",
+    "decided_at"
+  ],
+  "title": "DataReceipt",
+  "type": "object"
+}

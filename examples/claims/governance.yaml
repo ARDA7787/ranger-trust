@@ -1,0 +1,150 @@
+# Warpy governance for the claims reference case (PRD reference scenario).
+#
+# One shared claims-assistant deployment is used by Maya and Dev. Maya's run
+# delegates to a document specialist. An overnight report runs under a
+# department mandate. `warpy plan` compiles this file into a PolicyBundle
+# (warpy.core.bundle) plus Ranger policies; `warpy apply` publishes it.
+
+tenant: acme
+
+# Applied when warpy-control issues grants.
+grant_defaults:
+  ttl_seconds: 3600
+  mandate_ttl_seconds: 900
+  max_depth: 2
+  max_children: 4
+  max_active_descendants: 10
+
+# Protected data. The data boundary filters rows by `key_column` using the
+# grant's resources ("case:C-184" -> case_id = 'C-184').
+datasets:
+  claims:
+    table: claims
+    key_column: case_id
+    resource_type: case
+    columns: [case_id, claimant_name, claimant_phone, claimant_email, policy_number, amount, status, description]
+  attachments:
+    table: attachments
+    key_column: case_id
+    resource_type: case
+    columns: [attachment_id, case_id, filename, content]
+
+# Connector manifests: the tools behind the gateway and the reads they may make.
+connectors:
+  claims:
+    audiences: [claims-mcp, claims-data]
+    tools:
+      get_claim:
+        description: Read one claim record.
+        args: {case_id: string}
+        resource: "case:{case_id}"
+        reads:
+          - dataset: claims
+            key_arg: case_id
+            fields: [case_id, claimant_name, claimant_phone, claimant_email, policy_number, amount, status, description]
+      read_documents:
+        description: Read the documents attached to a claim.
+        args: {case_id: string}
+        resource: "case:{case_id}"
+        reads:
+          - dataset: attachments
+            key_arg: case_id
+            fields: [attachment_id, filename, content]
+      send_summary:
+        description: Send a claim summary to a destination.
+        args: {case_id: string, recipient: string, summary: string}
+        resource: "case:{case_id}"
+        recipient_arg: recipient
+      approve_payment:
+        description: Approve the payout on a claim (high risk, needs a human approval).
+        args: {case_id: string, amount: number}
+        resource: "case:{case_id}"
+        risk: high
+      export_case:
+        description: Export a full claim file to a destination.
+        args: {case_id: string, recipient: string}
+        resource: "case:{case_id}"
+        recipient_arg: recipient
+        risk: high
+        reads:
+          - dataset: claims
+            key_arg: case_id
+            fields: [case_id, claimant_name, claimant_phone, claimant_email, policy_number, amount, status, description]
+
+# Purpose catalog. A prompt can request a purpose; only a trusted issuer binds one.
+purposes:
+  claim-review:
+    version: 3
+    description: Review a claim assigned to the requesting adjuster.
+    trusted_issuers: [claims-system]
+    tools: [claims/get_claim, claims/read_documents, claims/send_summary, claims/approve_payment]
+    destinations: [agent, adjuster-inbox]
+    masks:
+      claims: {claimant_phone: partial, claimant_email: redact}
+  quality-sampling:
+    version: 1
+    description: De-identified quality review of sampled claims.
+    trusted_issuers: [warpy-mandates]
+    tools: [claims/get_claim]
+    destinations: [agent, quality-report]
+    masks:
+      claims: {claimant_name: redact, claimant_phone: redact, claimant_email: redact, policy_number: redact}
+    denied_datasets: [attachments]
+
+# Standing tool policy (compiled to the Ranger "agent-tools" service).
+# A tool call needs an allow for the SUBJECT (person or mandate) and for the DEPLOYMENT.
+tool_access:
+  - name: adjusters-use-claims-tools
+    groups: [claims-adjusters]
+    tools: [claims/get_claim, claims/read_documents, claims/send_summary, claims/approve_payment]
+    purposes: [claim-review]
+  - name: quality-mandates-read-claims
+    groups: [claims-quality]
+    tools: [claims/get_claim]
+    purposes: [quality-sampling]
+  - name: assistant-deployment-tools
+    deployments: [dep-claims-assistant]
+    tools: [claims/get_claim, claims/send_summary, claims/approve_payment, claims/export_case]
+  - name: specialist-deployment-tools
+    deployments: [dep-doc-specialist]
+    tools: [claims/get_claim, claims/read_documents]
+  - name: nightly-deployment-tools
+    deployments: [dep-nightly-report]
+    tools: [claims/get_claim]
+  - name: nobody-exports-claim-files
+    effect: deny
+    groups: [public]
+    tools: [claims/export_case]
+
+# Standing data policy (compiled to the "agent-data" service; Trino policies for the candidate path).
+data_access:
+  - name: adjusters-read-claims
+    groups: [claims-adjusters]
+    datasets: [claims, attachments]
+    purposes: [claim-review]
+  - name: quality-reads-claims
+    groups: [claims-quality]
+    datasets: [claims]
+    purposes: [quality-sampling]
+  - name: claims-deployments-read
+    deployments: [dep-claims-assistant, dep-doc-specialist, dep-nightly-report]
+    datasets: [claims, attachments]
+
+# Who may delegate to whom (compiled to "delegate" access on agent-tools).
+delegation:
+  - from: dep-claims-assistant
+    to: [dep-doc-specialist]
+
+# Sponsor-approved standing authority for unattended work.
+mandates:
+  mdt-nightly-quality:
+    sponsor: sam
+    department: claims-quality
+    purpose: quality-sampling
+    deployment: dep-nightly-report
+    scope:
+      tools: [claims/get_claim]
+      resources: ["case:*"]
+      recipients: [agent, quality-report]
+    review_date: "2027-03-01"
+    trigger: "cron: 0 2 * * *"

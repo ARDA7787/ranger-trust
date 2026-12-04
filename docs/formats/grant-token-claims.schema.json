@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ARDA7787/ranger-trust/docs/formats/grant-token-claims.schema.json",
+  "$defs": {
+    "Actor": {
+      "description": "RFC 8693 ``act`` claim: who is acting. Nested ``act`` = the delegating parent.",
+      "properties": {
+        "sub": {
+          "title": "Sub",
+          "type": "string"
+        },
+        "run": {
+          "title": "Run",
+          "type": "string"
+        },
+        "act": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Actor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "sub",
+        "run"
+      ],
+      "title": "Actor",
+      "type": "object"
+    },
+    "Scope": {
+      "additionalProperties": false,
+      "properties": {
+        "tools": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Tools",
+          "type": "array"
+        },
+        "resources": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Resources",
+          "type": "array"
+        },
+        "recipients": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Recipients",
+          "type": "array"
+        },
+        "can_delegate": {
+          "default": false,
+          "title": "Can Delegate",
+          "type": "boolean"
+        },
+        "max_depth": {
+          "default": 0,
+          "title": "Max Depth",
+          "type": "integer"
+        },
+        "max_children": {
+          "default": 0,
+          "title": "Max Children",
+          "type": "integer"
+        }
+      },
+      "title": "Scope",
+      "type": "object"
+    }
+  },
+  "additionalProperties": true,
+  "description": "A per-task grant, issued by warpy-control, presented by an agent run at the gateway.",
+  "properties": {
+    "iss": {
+      "default": "warpy-control",
+      "title": "Iss",
+      "type": "string"
+    },
+    "aud": {
+      "default": "warpy-gateway",
+      "title": "Aud",
+      "type": "string"
+    },
+    "sub": {
+      "title": "Sub",
+      "type": "string"
+    },
+    "tenant": {
+      "title": "Tenant",
+      "type": "string"
+    },
+    "grant_id": {
+      "title": "Grant Id",
+      "type": "string"
+    },
+    "parent_grant_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Parent Grant Id"
+    },
+    "root_grant_id": {
+      "title": "Root Grant Id",
+      "type": "string"
+    },
+    "act": {
+      "$ref": "#/$defs/Actor"
+    },
+    "purpose": {
+      "title": "Purpose",
+      "type": "string"
+    },
+    "purpose_version": {
+      "title": "Purpose Version",
+      "type": "integer"
+    },
+    "scope": {
+      "$ref": "#/$defs/Scope"
+    },
+    "mandate_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Mandate Id"
+    },
+    "iat": {
+      "title": "Iat",
+      "type": "integer"
+    },
+    "exp": {
+      "title": "Exp",
+      "type": "integer"
+    },
+    "jti": {
+      "title": "Jti",
+      "type": "string"
+    }
+  },
+  "required": [
+    "sub",
+    "tenant",
+    "grant_id",
+    "root_grant_id",
+    "act",
+    "purpose",
+    "purpose_version",
+    "scope",
+    "iat",
+    "exp",
+    "jti"
+  ],
+  "title": "GrantClaims",
+  "type": "object"
+}

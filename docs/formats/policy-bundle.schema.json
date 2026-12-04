@@ -1,0 +1,559 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ARDA7787/ranger-trust/docs/formats/policy-bundle.schema.json",
+  "$defs": {
+    "Dataset": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "table": {
+          "title": "Table",
+          "type": "string"
+        },
+        "key_column": {
+          "title": "Key Column",
+          "type": "string"
+        },
+        "resource_type": {
+          "title": "Resource Type",
+          "type": "string"
+        },
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "table",
+        "key_column",
+        "resource_type",
+        "columns"
+      ],
+      "title": "Dataset",
+      "type": "object"
+    },
+    "GrantDefaults": {
+      "additionalProperties": false,
+      "description": "Lifetimes and delegation caps applied when warpy-control issues grants.",
+      "properties": {
+        "ttl_seconds": {
+          "default": 3600,
+          "title": "Ttl Seconds",
+          "type": "integer"
+        },
+        "mandate_ttl_seconds": {
+          "default": 900,
+          "title": "Mandate Ttl Seconds",
+          "type": "integer"
+        },
+        "max_depth": {
+          "default": 2,
+          "title": "Max Depth",
+          "type": "integer"
+        },
+        "max_children": {
+          "default": 4,
+          "title": "Max Children",
+          "type": "integer"
+        },
+        "max_active_descendants": {
+          "default": 10,
+          "title": "Max Active Descendants",
+          "type": "integer"
+        }
+      },
+      "title": "GrantDefaults",
+      "type": "object"
+    },
+    "MandateDef": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "sponsor": {
+          "title": "Sponsor",
+          "type": "string"
+        },
+        "department": {
+          "title": "Department",
+          "type": "string"
+        },
+        "purpose": {
+          "title": "Purpose",
+          "type": "string"
+        },
+        "deployment": {
+          "title": "Deployment",
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "review_date": {
+          "title": "Review Date",
+          "type": "string"
+        },
+        "trigger": {
+          "default": "",
+          "title": "Trigger",
+          "type": "string"
+        },
+        "status": {
+          "default": "active",
+          "enum": [
+            "active",
+            "suspended"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sponsor",
+        "department",
+        "purpose",
+        "deployment",
+        "scope",
+        "review_date"
+      ],
+      "title": "MandateDef",
+      "type": "object"
+    },
+    "Policy": {
+      "additionalProperties": false,
+      "description": "One standing policy, in Ranger's shape.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "service": {
+          "title": "Service",
+          "type": "string"
+        },
+        "effect": {
+          "default": "allow",
+          "enum": [
+            "allow",
+            "deny"
+          ],
+          "title": "Effect",
+          "type": "string"
+        },
+        "resources": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Resources",
+          "type": "object"
+        },
+        "users": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Users",
+          "type": "array"
+        },
+        "groups": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Groups",
+          "type": "array"
+        },
+        "access": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Access",
+          "type": "array"
+        },
+        "conditions": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "title": "Conditions",
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "service",
+        "resources",
+        "access"
+      ],
+      "title": "Policy",
+      "type": "object"
+    },
+    "PurposeDef": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        },
+        "status": {
+          "default": "active",
+          "enum": [
+            "active",
+            "retired"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "trusted_issuers": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Trusted Issuers",
+          "type": "array"
+        },
+        "tools": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tools",
+          "type": "array"
+        },
+        "destinations": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Destinations",
+          "type": "array"
+        },
+        "masks": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "enum": [
+                "redact",
+                "partial",
+                "null"
+              ],
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "default": {},
+          "title": "Masks",
+          "type": "object"
+        },
+        "denied_datasets": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Denied Datasets",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "trusted_issuers",
+        "tools",
+        "destinations"
+      ],
+      "title": "PurposeDef",
+      "type": "object"
+    },
+    "ReadMapping": {
+      "additionalProperties": false,
+      "description": "A protected read a tool is allowed to make: one dataset, some fields, keyed by an argument.",
+      "properties": {
+        "dataset": {
+          "title": "Dataset",
+          "type": "string"
+        },
+        "key_arg": {
+          "title": "Key Arg",
+          "type": "string"
+        },
+        "fields": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Fields",
+          "type": "array"
+        }
+      },
+      "required": [
+        "dataset",
+        "key_arg",
+        "fields"
+      ],
+      "title": "ReadMapping",
+      "type": "object"
+    },
+    "Scope": {
+      "additionalProperties": false,
+      "properties": {
+        "tools": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Tools",
+          "type": "array"
+        },
+        "resources": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Resources",
+          "type": "array"
+        },
+        "recipients": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Recipients",
+          "type": "array"
+        },
+        "can_delegate": {
+          "default": false,
+          "title": "Can Delegate",
+          "type": "boolean"
+        },
+        "max_depth": {
+          "default": 0,
+          "title": "Max Depth",
+          "type": "integer"
+        },
+        "max_children": {
+          "default": 0,
+          "title": "Max Children",
+          "type": "integer"
+        }
+      },
+      "title": "Scope",
+      "type": "object"
+    },
+    "ToolArg": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "default": "string",
+          "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "required": {
+          "default": true,
+          "title": "Required",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ToolArg",
+      "type": "object"
+    },
+    "ToolManifest": {
+      "additionalProperties": false,
+      "description": "Connector manifest for one tool (the gateway and data service both read it).",
+      "properties": {
+        "server": {
+          "title": "Server",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "args": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ToolArg"
+          },
+          "title": "Args",
+          "type": "array"
+        },
+        "resource": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resource"
+        },
+        "recipient_arg": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recipient Arg"
+        },
+        "default_recipient": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "agent",
+          "title": "Default Recipient"
+        },
+        "risk": {
+          "default": "low",
+          "enum": [
+            "low",
+            "high"
+          ],
+          "title": "Risk",
+          "type": "string"
+        },
+        "reads": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ReadMapping"
+          },
+          "title": "Reads",
+          "type": "array"
+        },
+        "audiences": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Audiences",
+          "type": "array"
+        }
+      },
+      "required": [
+        "server",
+        "name"
+      ],
+      "title": "ToolManifest",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "tenant": {
+      "title": "Tenant",
+      "type": "string"
+    },
+    "version": {
+      "title": "Version",
+      "type": "string"
+    },
+    "grant_defaults": {
+      "$ref": "#/$defs/GrantDefaults",
+      "default": {
+        "ttl_seconds": 3600,
+        "mandate_ttl_seconds": 900,
+        "max_depth": 2,
+        "max_children": 4,
+        "max_active_descendants": 10
+      }
+    },
+    "purposes": {
+      "additionalProperties": {
+        "$ref": "#/$defs/PurposeDef"
+      },
+      "default": {},
+      "title": "Purposes",
+      "type": "object"
+    },
+    "tools": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ToolManifest"
+      },
+      "default": {},
+      "title": "Tools",
+      "type": "object"
+    },
+    "datasets": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Dataset"
+      },
+      "default": {},
+      "title": "Datasets",
+      "type": "object"
+    },
+    "policies": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Policy"
+      },
+      "title": "Policies",
+      "type": "array"
+    },
+    "mandates": {
+      "additionalProperties": {
+        "$ref": "#/$defs/MandateDef"
+      },
+      "default": {},
+      "title": "Mandates",
+      "type": "object"
+    }
+  },
+  "required": [
+    "tenant",
+    "version"
+  ],
+  "title": "PolicyBundle",
+  "type": "object"
+}

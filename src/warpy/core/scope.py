@@ -59,26 +59,43 @@ def _all_covered(children: list[str], parents: list[str]) -> list[str]:
     return [c for c in children if not any(pattern_covered(c, p) for p in parents)]
 
 
+def subset_problems(outer: Scope, inner: Scope) -> list[str]:
+    """List every way ``inner`` is broader than ``outer`` (empty list = inner fits inside).
+
+    Used when a caller asks for less than it is entitled to (e.g. a root grant
+    narrower than its purpose allows).
+    """
+    problems = []
+    for tool in _all_covered(inner.tools, outer.tools):
+        problems.append(f"tool {tool!r} is outside the allowed scope")
+    for resource in _all_covered(inner.resources, outer.resources):
+        problems.append(f"resource {resource!r} is outside the allowed scope")
+    for recipient in _all_covered(inner.recipients, outer.recipients):
+        problems.append(f"recipient {recipient!r} is outside the allowed scope")
+    if inner.can_delegate and not outer.can_delegate:
+        problems.append("delegation is not allowed")
+    if inner.max_depth > outer.max_depth:
+        problems.append("max_depth exceeds the allowed depth")
+    if inner.max_children > outer.max_children:
+        problems.append("max_children exceeds the allowed number")
+    if inner.can_delegate and inner.max_depth < 1:
+        problems.append("cannot delegate with max_depth 0")
+    return problems
+
+
 def narrowing_problems(parent: Scope, child: Scope) -> list[str]:
     """List every way ``child`` would be broader than a valid child of ``parent``.
 
+    A child must fit inside the parent and sit one delegation level lower.
     An empty list means the child is a valid narrowing.
     """
     problems = []
     if not parent.can_delegate or parent.max_depth < 1:
         problems.append("parent grant is not allowed to delegate")
-    for tool in _all_covered(child.tools, parent.tools):
-        problems.append(f"tool {tool!r} is outside the parent scope")
-    for resource in _all_covered(child.resources, parent.resources):
-        problems.append(f"resource {resource!r} is outside the parent scope")
-    for recipient in _all_covered(child.recipients, parent.recipients):
-        problems.append(f"recipient {recipient!r} is outside the parent scope")
-    if child.max_depth > parent.max_depth - 1:
-        problems.append("child max_depth must be smaller than the parent's")
-    if child.can_delegate and child.max_depth < 1:
-        problems.append("child cannot delegate with max_depth 0")
-    if child.max_children > parent.max_children:
-        problems.append("child max_children exceeds the parent's")
+    one_level_down = parent.model_copy(
+        update={"max_depth": max(parent.max_depth - 1, 0), "can_delegate": parent.max_depth - 1 >= 1}
+    )
+    problems.extend(subset_problems(one_level_down, child))
     return problems
 
 

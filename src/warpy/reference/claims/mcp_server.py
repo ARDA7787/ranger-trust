@@ -70,6 +70,9 @@ def _rpc_error(request_id, code: int, message: str, status: int = 200) -> JSONRe
 
 def _tool_result(structured: dict, is_error: bool = False) -> dict:
     result = {"content": [{"type": "text", "text": json.dumps(structured, default=str)}], "structuredContent": structured}
+    if structured.get("receipt"):
+        # The gateway attaches this to its `confirmed` outcome, linking tool call and read.
+        result["_meta"] = {"warpy/receipt": structured["receipt"]}
     if is_error:
         result["isError"] = True
     return result

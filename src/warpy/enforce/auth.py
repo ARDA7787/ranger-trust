@@ -105,7 +105,7 @@ class JwksCache:
             document = response.json()
             if not isinstance(document, dict) or not isinstance(document.get("keys"), list):
                 raise ValueError("response is not a JWKS document")
-        except (httpx.HTTPError, ValueError) as exc:
+        except Exception as exc:  # network, HTTP status or JSON problems: keep the keys we have
             log.warning("could not fetch JWKS from %s: %s", self.url, exc)
             return
         self._jwks = document

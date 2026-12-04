@@ -259,7 +259,7 @@ class Replica:
                 continue
             try:
                 self.send_ack()
-            except httpx.HTTPError as exc:
+            except Exception as exc:  # acks are best effort; the next one carries the same information
                 log.warning("replica %s: ack failed: %s", self.boundary_id, exc)
 
     # ----- helpers -------------------------------------------------------------

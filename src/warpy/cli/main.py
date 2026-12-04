@@ -9,6 +9,7 @@ are missing or broken.
 
 import typer
 
+from warpy.cli import evidence_commands as evidence
 from warpy.cli import grant_commands as grants
 from warpy.cli.client import DEFAULT_CONTROL_URL, DEFAULT_TENANT, CliSettings
 
@@ -68,6 +69,13 @@ resume_group.command("mandate")(grants.resume_mandate)
 
 app.command("acks")(grants.acks)
 app.command("approve-op")(grants.approve_op)
+
+# ----- evidence -----
+app.command("trace")(evidence.trace)
+app.command("export")(evidence.export)
+evidence_group = group("evidence", "Verify and checkpoint the evidence store.")
+evidence_group.command("verify")(evidence.verify)
+evidence_group.command("checkpoint")(evidence.checkpoint)
 
 
 if __name__ == "__main__":

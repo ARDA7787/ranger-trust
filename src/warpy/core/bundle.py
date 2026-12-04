@@ -61,6 +61,7 @@ class ToolManifest(_Model):
     default_recipient: str | None = "agent"  # destination when there is no recipient_arg
     risk: Literal["low", "high"] = "low"  # high = needs an approval bound to the exact operation
     reads: list[ReadMapping] = []
+    audiences: list[str] = []  # services that accept this tool's operation credential, e.g. ["claims-mcp", "claims-data"]
 
     @property
     def full_name(self) -> str:
@@ -113,9 +114,20 @@ class MandateDef(_Model):
     status: Literal["active", "suspended"] = "active"
 
 
+class GrantDefaults(_Model):
+    """Lifetimes and delegation caps applied when warpy-control issues grants."""
+
+    ttl_seconds: int = 3600  # root grant lifetime (capped by the task assertion's exp)
+    mandate_ttl_seconds: int = 900  # lifetime of a grant issued under a mandate
+    max_depth: int = 2  # delegation levels allowed below a root grant
+    max_children: int = 4  # active direct children per grant
+    max_active_descendants: int = 10  # whole-tree cap ("total work")
+
+
 class PolicyBundle(_Model):
     tenant: str
     version: str
+    grant_defaults: GrantDefaults = GrantDefaults()
     purposes: dict[str, PurposeDef] = {}  # keyed by purpose name (current version)
     tools: dict[str, ToolManifest] = {}  # keyed by "server/tool"
     datasets: dict[str, Dataset] = {}

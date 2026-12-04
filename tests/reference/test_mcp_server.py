@@ -86,6 +86,7 @@ def test_get_claim_reads_through_the_data_service(client: TestClient, fake_upstr
     result = response.json()["result"]
     assert result["structuredContent"]["claim"]["claimant_name"] == "Ana Ruiz"
     assert result["content"][0]["type"] == "text"
+    assert result["_meta"]["warpy/receipt"]["query_id"] == "q_1"
     _, reads = fake_upstream
     assert reads[0]["auth"] == f"Bearer {token}"  # forwarded unchanged
     assert reads[0]["body"]["fields"] == ["case_id", "claimant_name", "claimant_phone", "claimant_email",

@@ -115,6 +115,7 @@ class ToolDecider:
         try:
             decision.grant = self._authenticate(token, decision)  # 1
             decision.tenant = decision.grant.tenant
+            self.replica.ensure_known(decision.grant.grant_id)  # a just-issued grant may not have streamed in yet
             with self.replica.locked() as state:
                 decision.authority = self.replica.checkpoint()
                 if not decision.authority.fresh:  # 2

@@ -95,6 +95,7 @@ class ReadDecider:
         try:
             op = self._verify(credential)  # 1
             decision.op, decision.tenant, decision.parent_operation_id = op, op.tenant, op.operation_id
+            self.replica.ensure_known(op.grant_id)  # a just-issued grant may not have streamed in yet
             with self.replica.locked() as state:
                 authority = self.replica.checkpoint()
                 if not authority.fresh:  # 2

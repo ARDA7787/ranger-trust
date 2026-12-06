@@ -111,6 +111,9 @@ class FakeReplica:
     def policy_versions(self) -> dict[str, str]:
         return {tenant: b.version for tenant, b in self.state.bundles.items()}
 
+    def ensure_known(self, grant_id: str) -> None:
+        """The fake has no control plane to catch up from."""
+
 
 def credential(grant_id: str, tool: str, case_id: str, *, operation_id: str = "op_tool") -> str:
     g = authority_state().grants[grant_id]

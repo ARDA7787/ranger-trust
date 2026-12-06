@@ -47,7 +47,7 @@ def test_tombstone_cannot_be_undone(control):
     # Revoking again, rolling back policy and resuming things never reactivate it.
     control.post(f"/v1/grants/{grant_id}/revoke", {"reason": "again"})
     control.activate(acme_bundle(version="v2"))
-    control.post("/v1/policy-bundles/acme/v1/rollback", role="approver")
+    control.rollback("v1")
     control.post("/v1/deployments/dep-doc-specialist/resume")
     assert status(control, tree["child"]) == "revoked"
     assert status(control, tree["grandchild"]) == "revoked"

@@ -1,0 +1,124 @@
+{
+  "name": "agent-data",
+  "label": "Warpy agent data",
+  "description": "Standing policy for protected reads made on behalf of AI agent tool calls (select). Compiled from governance.yaml by warpy.",
+  "implClass": "",
+  "options": {
+    "enableDenyAndExceptionsInPolicies": "true",
+    "rrnResourceSepChar": "/"
+  },
+  "configs": [],
+  "resources": [
+    {
+      "itemId": 1,
+      "name": "tenant",
+      "type": "string",
+      "level": 10,
+      "parent": "",
+      "mandatory": true,
+      "lookupSupported": false,
+      "recursiveSupported": false,
+      "excludesSupported": true,
+      "matcher": "org.apache.ranger.plugin.resourcematcher.RangerDefaultResourceMatcher",
+      "matcherOptions": {
+        "wildCard": "true",
+        "ignoreCase": "false"
+      },
+      "validationRegEx": "",
+      "label": "Tenant",
+      "description": "warpy tenant ID, e.g. acme"
+    },
+    {
+      "itemId": 2,
+      "name": "dataset",
+      "type": "string",
+      "level": 20,
+      "parent": "tenant",
+      "mandatory": true,
+      "lookupSupported": false,
+      "recursiveSupported": false,
+      "excludesSupported": true,
+      "matcher": "org.apache.ranger.plugin.resourcematcher.RangerDefaultResourceMatcher",
+      "matcherOptions": {
+        "wildCard": "true",
+        "ignoreCase": "false"
+      },
+      "validationRegEx": "",
+      "label": "Dataset",
+      "description": "Protected dataset from governance.yaml, e.g. claims"
+    },
+    {
+      "itemId": 3,
+      "name": "purpose",
+      "type": "string",
+      "level": 30,
+      "parent": "dataset",
+      "mandatory": true,
+      "lookupSupported": false,
+      "recursiveSupported": false,
+      "excludesSupported": true,
+      "matcher": "org.apache.ranger.plugin.resourcematcher.RangerDefaultResourceMatcher",
+      "matcherOptions": {
+        "wildCard": "true",
+        "ignoreCase": "false"
+      },
+      "validationRegEx": "",
+      "label": "Purpose",
+      "description": "Verified Warpy purpose for the requested operation"
+    },
+    {
+      "itemId": 4,
+      "name": "deployment",
+      "type": "string",
+      "level": 40,
+      "parent": "purpose",
+      "mandatory": true,
+      "lookupSupported": false,
+      "recursiveSupported": false,
+      "excludesSupported": true,
+      "matcher": "org.apache.ranger.plugin.resourcematcher.RangerDefaultResourceMatcher",
+      "matcherOptions": {
+        "wildCard": "true",
+        "ignoreCase": "false"
+      },
+      "validationRegEx": "",
+      "label": "Deployment",
+      "description": "Verified Warpy deployment for the requested operation"
+    },
+    {
+      "itemId": 5,
+      "name": "recipient",
+      "type": "string",
+      "level": 50,
+      "parent": "deployment",
+      "mandatory": true,
+      "lookupSupported": false,
+      "recursiveSupported": false,
+      "excludesSupported": true,
+      "matcher": "org.apache.ranger.plugin.resourcematcher.RangerDefaultResourceMatcher",
+      "matcherOptions": {
+        "wildCard": "true",
+        "ignoreCase": "false"
+      },
+      "validationRegEx": "",
+      "label": "Recipient",
+      "description": "Verified Warpy recipient for the requested operation",
+      "isValidLeaf": true
+    }
+  ],
+  "accessTypes": [
+    {
+      "itemId": 1,
+      "name": "select",
+      "label": "select"
+    },
+    {
+      "itemId": 100,
+      "name": "probe",
+      "label": "Policy readiness probe"
+    }
+  ],
+  "policyConditions": [],
+  "contextEnrichers": [],
+  "enums": []
+}

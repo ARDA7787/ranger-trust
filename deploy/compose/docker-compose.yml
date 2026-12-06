@@ -96,7 +96,7 @@ services:
     volumes:
       - ./ranger/ranger-pdp-site.xml:/opt/ranger/pdp/conf/ranger-pdp-site.xml:ro
     ports:
-      - "6500:6500"
+      - "127.0.0.1:6500:6500"
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:6500/health/ready >/dev/null"]
       interval: 15s
@@ -104,7 +104,7 @@ services:
       retries: 20
       start_period: 30s
 
-  # Trino with its built-in Ranger access control (candidate data path, ADR 006).
+  # Trino enforces the native Ranger row filters and column masks.
   trino:
     image: trinodb/trino:476
     profiles: ["full"]
@@ -115,13 +115,16 @@ services:
       ranger:
         condition: service_healthy
     volumes:
+      - ./trino/config.properties:/etc/trino/config.properties:ro
+      - ./trino/identity:/etc/trino/identity:ro
+      - ./trino/tls:/etc/trino/tls:ro
       - ./trino/access-control.properties:/etc/trino/access-control.properties:ro
       - ./trino/ranger-trino-security.xml:/etc/trino/ranger-trino-security.xml:ro
       - ./trino/ranger-trino-audit.xml:/etc/trino/ranger-trino-audit.xml:ro
       - ./trino/catalog/claims.properties:/etc/trino/catalog/claims.properties:ro
       - ./trino/catalog/warpy.properties:/etc/trino/catalog/warpy.properties:ro
     ports:
-      - "8090:8080"
+      - "127.0.0.1:8090:8443"
 
   # Keycloak authenticates humans only (warpy issues grants itself). Realm "acme": maya, dev, sam.
   keycloak:

@@ -8,11 +8,6 @@ type may not have exactly the same resources.
 
 import base64
 import json
-import socket
-import threading
-import time
-
-import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 
 USERNAME, PASSWORD = "admin", "rangerR0cks!"
@@ -149,32 +144,3 @@ class FakeRanger:
                 raise HTTPException(404, "not found")
 
         return app
-
-
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
-class RunningServer:
-    """Run a FastAPI app with uvicorn in a background thread on a free port."""
-
-    def __init__(self, app: FastAPI):
-        self.port = free_port()
-        self.url = f"http://127.0.0.1:{self.port}"
-        self.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=self.port, log_level="warning"))
-        self.thread = threading.Thread(target=self.server.run, daemon=True)
-
-    def __enter__(self) -> "RunningServer":
-        self.thread.start()
-        deadline = time.monotonic() + 10
-        while not self.server.started:
-            if time.monotonic() > deadline:
-                raise RuntimeError("fake Ranger did not start")
-            time.sleep(0.01)
-        return self
-
-    def __exit__(self, *exc) -> None:
-        self.server.should_exit = True
-        self.thread.join(timeout=10)

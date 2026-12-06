@@ -4,10 +4,8 @@ Every decision at a boundary reads from this replica instead of calling control,
 which keeps the hot path fast. The price is staleness, so the replica holds a
 *freshness lease* (CONTRACTS §4, "Lease rule"):
 
-- On a heartbeat whose ``head_seq`` is at or below the seq we have applied, we
-  know we have seen every change control has committed, so we renew
-  ``lease_until = now + lease_seconds``.
-- When ``now > lease_until`` the replica is stale and every decision is
+- A current heartbeat at the applied sequence renews a bounded lease.
+- When the monotonic deadline passes, the replica is stale and every decision is
   ``deny / stale_authority``. A partition therefore fails closed within one lease.
 - The replica is never fresh before its first successful sync.
 
@@ -23,6 +21,7 @@ have applied a revocation.
 
 import json
 import logging
+import math
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -69,6 +68,8 @@ class Replica:
         # Decisions hold this lock while they read ``state``; event application holds it while writing.
         self.lock = threading.RLock()
         self.lease_until = 0.0
+        self._lease_deadline = 0.0
+        self._last_heartbeat_at = 0.0
         self.clock_offset_ms = 0.0
         self._synced = False
         self._client = client or httpx.Client(timeout=httpx.Timeout(5.0, read=stream_read_timeout))
@@ -82,7 +83,7 @@ class Replica:
     def is_fresh(self) -> bool:
         """True if the replica has synced and its lease has not expired."""
         with self.lock:
-            return self._synced and time.time() <= self.lease_until
+            return self._synced and time.monotonic() < self._lease_deadline
 
     def checkpoint(self) -> AuthorityCheckpoint:
         """What this replica knows right now, for the decision record."""
@@ -161,19 +162,21 @@ class Replica:
             self.load_snapshot()
         applied = 0
         while True:
-            response = self._client.get(
-                f"{self.control_url}/v1/changes",
-                params={"since": self.state.seq, "limit": 1000},
-                headers=self._headers(),
-            )
-            response.raise_for_status()
-            body = response.json()
+            body = self._fetch_changes()
             batch = [Event.model_validate(item) for item in body["events"]]
             applied += self.apply_events(batch)
-            self._update_clock_offset(float(body.get("time", time.time())))
             if not batch:
-                self.on_heartbeat(Heartbeat(head_seq=int(body["head_seq"]), time=float(body.get("time", time.time()))))
+                self.on_heartbeat(Heartbeat.model_validate(body))
                 return applied
+
+    def _fetch_changes(self) -> dict:
+        response = self._client.get(
+            f"{self.control_url}/v1/changes",
+            params={"since": self.state.seq, "limit": 1000},
+            headers=self._headers(),
+        )
+        response.raise_for_status()
+        return response.json()
 
     def ensure_known(self, grant_id: str) -> None:
         """Catch up once if ``grant_id`` is not in the replica yet.
@@ -192,9 +195,10 @@ class Replica:
             if grant_id in state.grants:
                 return
         try:
-            self.sync_once()
-        except Exception:  # noqa: BLE001 - best effort; the decision fails closed anyway
-            pass
+            body = self._fetch_changes()
+            self.apply_events([Event.model_validate(item) for item in body["events"]])
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            log.debug("replica %s could not catch up on a new grant: %s", self.boundary_id, exc)
 
     def apply_events(self, batch: list[Event]) -> int:
         """Apply events in order; notify revocation listeners outside the lock."""
@@ -213,10 +217,23 @@ class Replica:
         return applied
 
     def on_heartbeat(self, heartbeat: Heartbeat) -> None:
-        """The lease rule: renew only if we have applied everything up to ``head_seq``."""
+        """Give a current heartbeat only the unelapsed part of a freshness lease."""
         with self.lock:
-            if self._synced and heartbeat.head_seq <= self.state.seq:
-                self.lease_until = time.time() + self.lease_seconds
+            if not self._synced or heartbeat.head_seq != self.state.seq:
+                return
+            now = time.time()
+            age = now - heartbeat.time
+            if (
+                not math.isfinite(age)
+                or abs(age) >= self.lease_seconds
+                or heartbeat.time <= self._last_heartbeat_at
+            ):
+                return
+            remaining = self.lease_seconds - max(age, 0.0)
+            self._last_heartbeat_at = heartbeat.time
+            self._lease_deadline = time.monotonic() + remaining
+            self.lease_until = now + remaining
+            self.clock_offset_ms = round(-age * 1000, 1)
 
     def send_ack(self) -> None:
         """Tell control how far we are, which bundle versions we run, and our lease."""
@@ -265,9 +282,7 @@ class Replica:
         if event_type == "change":
             self.apply_events([Event.model_validate(payload)])
         elif event_type == "heartbeat":
-            heartbeat = Heartbeat.model_validate(payload)
-            self._update_clock_offset(heartbeat.time)
-            self.on_heartbeat(heartbeat)
+            self.on_heartbeat(Heartbeat.model_validate(payload))
         else:
             log.debug("ignoring unknown SSE event %r", event_type)
 
@@ -287,9 +302,6 @@ class Replica:
 
     def _headers(self) -> dict[str, str]:
         return boundary_headers(self.boundary_id, self.key_pem)
-
-    def _update_clock_offset(self, control_time: float) -> None:
-        self.clock_offset_ms = round((control_time - time.time()) * 1000, 1)
 
     def _notify_revoked(self, grant_ids: list[str]) -> None:
         for listener in self._revoked_listeners:

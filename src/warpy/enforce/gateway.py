@@ -5,7 +5,7 @@
 
 1. runs the decision pipeline (``ToolDecider``), which writes a decision record
    for every verdict before anything else happens;
-2. on allow (or in observe mode), writes the outcome ``dispatched``, mints an
+2. on an enforced allow, writes the outcome ``dispatched``, mints an
    operation credential for exactly this call, and forwards it to the upstream
    tool server with ``Idempotency-Key = operation_id``;
 3. writes ``confirmed`` / ``failed`` / ``outcome_unknown`` (timeout) and returns
@@ -40,10 +40,10 @@ from warpy.core.scope import matches
 from warpy.core.tokens import TYP_GRANT
 from warpy.enforce.auth import JwksCache, boundary_assertion, boundary_headers
 from warpy.enforce.credentials import mint_operation_credential
-from warpy.enforce.decide import ToolDecider, ToolDecision
+from warpy.enforce.decide import Denied, ToolDecider, ToolDecision
 from warpy.enforce.evidence_log import EvidenceLog, EvidenceWriteError
-from warpy.enforce.policy import LocalPolicyEngine, PolicyEngine, RangerPdpEngine
 from warpy.enforce.replica import Replica
+from warpy.ranger.pdp import RangerPdpClient
 
 log = logging.getLogger(__name__)
 
@@ -59,8 +59,8 @@ class GatewaySettings(BaseModel):
     key_pem: str
     upstreams: dict[str, str]  # server name -> tool server base URL (we POST to {url}/mcp)
     mode: Literal["enforce", "observe"] = "enforce"
-    policy_engine: Literal["local", "ranger"] = "local"
     ranger_pdp_url: str | None = None
+    ranger_pdp_bearer_token: str | None = None
     log_path: str = ".warpy/gateway-1.log.db"
     lease_seconds: float = 10.0
     upstream_timeout: float = 30.0
@@ -69,7 +69,7 @@ class GatewaySettings(BaseModel):
 class Gateway:
     """Everything behind the HTTP routes. Built by ``create_gateway_app``."""
 
-    def __init__(self, settings: GatewaySettings, replica: Replica, engine: PolicyEngine, evidence: EvidenceLog,
+    def __init__(self, settings: GatewaySettings, replica: Replica, engine: RangerPdpClient, evidence: EvidenceLog,
                  grant_jwks, upstream_client: httpx.Client, control_client: httpx.Client) -> None:
         self.settings = settings
         self.replica = replica
@@ -120,8 +120,11 @@ class Gateway:
         tools = []
         with self.replica.locked() as state:
             bundle = state.bundles.get(grant.tenant)
-            chain = state.grant_chain(grant.grant_id) if grant.grant_id in state.grants else []
-            if bundle is not None and chain and self.replica.is_fresh():
+            if bundle is not None and self.replica.is_fresh() and not state.chain_problems(grant.grant_id):
+                chain = state.grant_chain(grant.grant_id)
+                presented = chain[0]
+                if (presented.tenant, presented.deployment_id, presented.run_id) != (grant.tenant, grant.act.sub, grant.act.run):
+                    return _result(request_id, {"tools": tools})
                 for tool in bundle.tools.values():
                     covered = all(any(matches(p, tool.full_name) for p in g.scope.tools) for g in chain)
                     if tool.server == server and covered:
@@ -130,7 +133,10 @@ class Gateway:
 
     def call_tool(self, request_id: Any, server: str, params: dict, token: str | None) -> dict:
         name, arguments = params.get("name"), params.get("arguments", {})
-        operation_id = (params.get("_meta") or {}).get("warpy/operation_id")
+        metadata = params.get("_meta", {})
+        if not isinstance(metadata, dict):
+            return _error(request_id, -32602, "params._meta must be an object")
+        operation_id = metadata.get("warpy/operation_id")
         if not isinstance(name, str) or not name:
             return _error(request_id, -32602, "params.name must be a tool name")
         if operation_id is not None and (not isinstance(operation_id, str) or not _OPERATION_ID.match(operation_id)):
@@ -141,36 +147,49 @@ class Gateway:
         decision = self.decider.decide(token, server, name, arguments, operation_id)
         if decision.reason == "invalid_token":
             self._queue_sighting(decision, token)
+        if not decision.enforced and decision.reason not in {"invalid_token", "evidence_unavailable"}:
+            return _result(request_id, {
+                "verdict": decision.verdict, "reason": decision.reason, "detail": decision.detail,
+                "_meta": {"warpy/operation_id": decision.operation_id, "warpy/observe": True},
+            })
         if not decision.dispatch:
             data = {"operation_id": decision.operation_id, "reason": decision.reason, "detail": decision.detail}
             if decision.reason == "approval_required":
                 data["op_hash"] = decision.op_hash
             return _error(request_id, DENIED_CODE, f"warpy denied: {decision.reason}", data)
-        return self.dispatch(request_id, decision, arguments)
+        return self.dispatch(request_id, decision)
 
     # ----- dispatch and outcomes -----------------------------------------------
 
-    def dispatch(self, request_id: Any, decision: ToolDecision, raw_arguments: Any) -> dict:
-        """Forward an allowed (or observed) call upstream and record what happened."""
+    def dispatch(self, request_id: Any, decision: ToolDecision) -> dict:
+        """Forward an enforced allow upstream and record what happened."""
         op = decision.operation_id
         try:
+            self.decider.check_before_dispatch(decision)
+            credential = mint_operation_credential(
+                boundary_id=self.settings.boundary_id, key_pem=self.settings.key_pem, grant=decision.grant,
+                operation_id=op, server=decision.server, tool_name=decision.tool_name, tool=decision.tool,
+                args=decision.args, resource=decision.resource, recipient=decision.recipient,
+                request_digest=decision.request_digest, policy_version=decision.policy_version,
+                chain_expires_at=decision.chain_expires_at,
+            )
             self._outcome(decision, "dispatched", {"upstream": decision.server})
+            # Durable writing and signing may outlast the lease checked above.
+            with self.replica.locked():
+                self.decider.check_before_dispatch(decision)
+                with self._in_flight_lock:
+                    self._in_flight[op] = (decision.tenant, set(decision.grant_chain))
+        except Denied as denied:
+            detail = {"operation_id": op, "reason": denied.reason, "detail": denied.detail}
+            if denied.op_hash is not None:
+                detail["op_hash"] = denied.op_hash
+            self._safe_outcome(decision, "failed", detail)
+            return _error(request_id, DENIED_CODE, f"warpy denied: {denied.reason}", detail)
         except EvidenceWriteError as exc:
             return _error(request_id, DENIED_CODE, "warpy denied: evidence_unavailable",
                           {"operation_id": op, "reason": "evidence_unavailable", "detail": str(exc)})
-        # Observe mode may dispatch a call whose arguments never canonicalized; forward them as given.
-        arguments = decision.args if decision.request_digest else raw_arguments
-        credential = mint_operation_credential(
-            boundary_id=self.settings.boundary_id, key_pem=self.settings.key_pem, grant=decision.grant,
-            operation_id=op, server=decision.server, tool_name=decision.tool_name, tool=decision.tool,
-            args=arguments if isinstance(arguments, dict) else {}, resource=decision.resource,
-            recipient=decision.recipient, request_digest=decision.request_digest or "",
-            policy_version=decision.policy_version or "", chain_expires_at=decision.chain_expires_at or decision.grant.exp,
-        )
-        body = {"jsonrpc": "2.0", "id": op, "method": "tools/call", "params": {"name": decision.tool_name, "arguments": arguments}}
+        body = {"jsonrpc": "2.0", "id": op, "method": "tools/call", "params": {"name": decision.tool_name, "arguments": decision.args}}
         headers = {"Authorization": f"Bearer {credential}", "Idempotency-Key": op}
-        with self._in_flight_lock:
-            self._in_flight[op] = (decision.tenant, set(decision.grant_chain or [decision.grant.grant_id]))
         try:
             response = self.upstream_client.post(
                 f"{self.settings.upstreams[decision.server].rstrip('/')}/mcp", json=body, headers=headers,
@@ -270,7 +289,7 @@ def create_gateway_app(
     settings: GatewaySettings,
     *,
     replica: Replica | None = None,
-    engine: PolicyEngine | None = None,
+    engine: RangerPdpClient | None = None,
     evidence_log: EvidenceLog | None = None,
     grant_jwks=None,
     upstream_client: httpx.Client | None = None,
@@ -278,9 +297,12 @@ def create_gateway_app(
 ) -> FastAPI:
     """Build the gateway app. Parts passed in (for tests) are used as-is and NOT started or stopped by the app."""
     owns_replica, owns_log = replica is None, evidence_log is None
-    replica = replica or Replica(settings.control_url, settings.boundary_id, settings.key_pem, settings.lease_seconds)
+    owns_policy_client = engine is None
     if engine is None:
-        engine = RangerPdpEngine(settings.ranger_pdp_url or "") if settings.policy_engine == "ranger" else LocalPolicyEngine()
+        if not settings.ranger_pdp_url:
+            raise ValueError("the gateway requires a Ranger PDP URL")
+        engine = RangerPdpClient(settings.ranger_pdp_url, bearer_token=settings.ranger_pdp_bearer_token)
+    replica = replica or Replica(settings.control_url, settings.boundary_id, settings.key_pem, settings.lease_seconds)
     evidence = evidence_log or EvidenceLog(settings.log_path)
     control_client = control_client or httpx.Client(timeout=5.0)
     grant_jwks = grant_jwks or JwksCache(f"{settings.control_url.rstrip('/')}/.well-known/jwks.json", client=control_client)
@@ -292,12 +314,16 @@ def create_gateway_app(
             replica.start()
         if owns_log:
             evidence.start_exporter(settings.control_url, lambda: boundary_assertion(settings.boundary_id, settings.key_pem))
-        yield
-        if owns_replica:
-            replica.stop()
-        if owns_log:
-            evidence.close()
-        gateway.close()
+        try:
+            yield
+        finally:
+            if owns_replica:
+                replica.stop()
+            if owns_log:
+                evidence.close()
+            gateway.close()
+            if owns_policy_client:
+                engine.close()
 
     app = FastAPI(title="warpy gateway", lifespan=lifespan)
     app.state.gateway = gateway

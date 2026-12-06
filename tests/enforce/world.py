@@ -10,10 +10,10 @@ from warpy.core.tokens import generate_private_key_pem
 from warpy.enforce.auth import JwksCache
 from warpy.enforce.evidence_log import EvidenceLog
 from warpy.enforce.gateway import GatewaySettings, create_gateway_app
-from warpy.enforce.policy import LocalPolicyEngine
 from warpy.enforce.replica import Replica
 
 from tests.enforce.fake_control import FakeControl
+from tests.enforce.fake_ranger import fixture_ranger
 from tests.enforce.fixtures import grant_token, seed
 
 BOUNDARY = "gateway-1"
@@ -41,10 +41,11 @@ class World:
             log_path=str(tmp_path / "unused.db"),
             upstream_timeout=upstream_timeout,
         )
+        self.ranger = fixture_ranger()
         self.app = create_gateway_app(
             self.settings,
             replica=self.replica,
-            engine=LocalPolicyEngine(),
+            engine=self.ranger,
             evidence_log=self.log,
             grant_jwks=JwksCache("http://testserver/.well-known/jwks.json", client=self.control_client()),
             upstream_client=httpx.Client(transport=httpx.MockTransport(self._upstream)),

@@ -1,19 +1,15 @@
 """The claims reference scenario as plain Python objects, for enforce tests.
 
-Mirrors ``governance.yaml`` (hand-written here so enforce tests do not depend on
-the ranger compiler): a PolicyBundle, the seed events control would emit, and a
-helper to sign grant tokens with the fake control's issuer key.
+A small policy bundle, the seed events control would emit, and a helper to sign
+grants with the fixture control's issuer key.
 """
 
 import time
 
 from warpy.core import events
 from warpy.core.bundle import (
-    DATA_SERVICE,
-    TOOLS_SERVICE,
     Dataset,
     MandateDef,
-    Policy,
     PolicyBundle,
     PurposeDef,
     ReadMapping,
@@ -25,6 +21,7 @@ from warpy.core.scope import Scope
 from warpy.core.tokens import TYP_GRANT, sign_jwt
 
 from tests.enforce.fake_control import ISSUER_KID, FakeControl
+from tests.enforce.fake_ranger import POLICY_VERSIONS
 
 CLAIM_FIELDS = ["case_id", "claimant_name", "claimant_phone", "claimant_email", "policy_number", "amount", "status", "description"]
 AUDIENCES = ["claims-mcp", "claims-data"]
@@ -38,33 +35,6 @@ def _tool(name: str, args: dict[str, str], **extra) -> ToolManifest:
         resource="case:{case_id}",
         audiences=AUDIENCES,
         **extra,
-    )
-
-
-def _tools_policy(id_: str, tools: list[str], *, users=(), groups=(), purposes=(), effect="allow") -> Policy:
-    return Policy(
-        id=id_,
-        name=id_,
-        service=TOOLS_SERVICE,
-        effect=effect,
-        resources={"tenant": ["acme"], "server": ["claims"], "tool": tools},
-        users=list(users),
-        groups=list(groups),
-        access=["invoke"],
-        conditions={"purpose": list(purposes)} if purposes else {},
-    )
-
-
-def _data_policy(id_: str, datasets: list[str], *, users=(), groups=(), purposes=()) -> Policy:
-    return Policy(
-        id=id_,
-        name=id_,
-        service=DATA_SERVICE,
-        resources={"tenant": ["acme"], "dataset": datasets},
-        users=list(users),
-        groups=list(groups),
-        access=["select"],
-        conditions={"purpose": list(purposes)} if purposes else {},
     )
 
 
@@ -113,17 +83,7 @@ def acme_bundle(version: str = "v1") -> PolicyBundle:
                 columns=["attachment_id", "case_id", "filename", "content"],
             ),
         },
-        policies=[
-            _tools_policy("adjusters-use-claims-tools", ["get_claim", "read_documents", "send_summary", "approve_payment"], groups=["claims-adjusters"], purposes=["claim-review"]),
-            _tools_policy("quality-mandates-read-claims", ["get_claim"], groups=["claims-quality"], purposes=["quality-sampling"]),
-            _tools_policy("assistant-deployment-tools", ["get_claim", "send_summary", "approve_payment", "export_case"], users=["dep-claims-assistant"]),
-            _tools_policy("specialist-deployment-tools", ["get_claim", "read_documents"], users=["dep-doc-specialist"]),
-            _tools_policy("nightly-deployment-tools", ["get_claim"], users=["dep-nightly-report"]),
-            _tools_policy("nobody-exports-claim-files", ["export_case"], groups=["public"], effect="deny"),
-            _data_policy("adjusters-read-claims", ["claims", "attachments"], groups=["claims-adjusters"], purposes=["claim-review"]),
-            _data_policy("quality-reads-claims", ["claims"], groups=["claims-quality"], purposes=["quality-sampling"]),
-            _data_policy("claims-deployments-read", ["claims", "attachments"], users=["dep-claims-assistant", "dep-doc-specialist", "dep-nightly-report"]),
-        ],
+        ranger_policy_versions=POLICY_VERSIONS,
         mandates={
             "mdt-nightly-quality": MandateDef(
                 id="mdt-nightly-quality",

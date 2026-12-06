@@ -5,6 +5,7 @@ import time
 from fastapi.testclient import TestClient
 
 from warpy.core import events
+from warpy.core.events import Heartbeat
 from warpy.core.tokens import generate_private_key_pem
 from warpy.enforce.replica import Replica, _parse_sse
 
@@ -91,12 +92,29 @@ def test_heartbeat_ahead_of_applied_seq_does_not_renew():
     replica.sync_once()
     time.sleep(0.35)
     assert not replica.is_fresh()
-    from warpy.core.events import Heartbeat
-
     replica.on_heartbeat(Heartbeat(head_seq=replica.state.seq + 1, time=time.time()))
     assert not replica.is_fresh()
     replica.on_heartbeat(Heartbeat(head_seq=replica.state.seq, time=time.time()))
     assert replica.is_fresh()
+
+
+def test_delayed_heartbeat_cannot_restart_expired_lease():
+    control, key = make_control()
+    replica = Replica("http://testserver", BOUNDARY, key, client=TestClient(control.app()))
+    replica.sync_once()
+    current_deadline = replica.lease_until
+    replica.on_heartbeat(Heartbeat(head_seq=replica.state.seq, time=time.time() - 20))
+    assert replica.lease_until == current_deadline
+
+
+def test_lease_expiry_uses_monotonic_time(monkeypatch):
+    control, key = make_control()
+    replica = Replica("http://testserver", BOUNDARY, key, client=TestClient(control.app()))
+    replica.sync_once()
+    deadline = replica._lease_deadline
+    monkeypatch.setattr(time, "time", lambda: 100.0)
+    monkeypatch.setattr(time, "monotonic", lambda: deadline + 1)
+    assert not replica.is_fresh()
 
 
 def test_stream_applies_events_renews_lease_and_goes_stale_when_stream_stops():

@@ -7,6 +7,7 @@ from warpy.core.tokens import generate_private_key_pem
 from warpy.enforce.gateway import GatewaySettings, create_gateway_app
 
 from tests.enforce.fake_control import FakeControl, ServerThread, wait_for
+from tests.enforce.fake_ranger import fixture_ranger
 from tests.enforce.fixtures import grant_token, seed
 from tests.enforce.world import World
 
@@ -21,7 +22,11 @@ def test_app_owns_replica_and_exporter(tmp_path):
             control_url=server.url, key_pem=key, upstreams={"claims": "http://claims-mcp"},
             log_path=str(tmp_path / "gateway-1.log.db"), lease_seconds=2.0,
         )
-        app = create_gateway_app(settings, upstream_client=httpx.Client(transport=httpx.MockTransport(World.default_upstream)))
+        app = create_gateway_app(
+            settings,
+            engine=fixture_ranger(),
+            upstream_client=httpx.Client(transport=httpx.MockTransport(World.default_upstream)),
+        )
         try:
             with TestClient(app) as client:
                 assert wait_for(lambda: client.get("/healthz").json()["fresh"])

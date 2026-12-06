@@ -21,24 +21,25 @@ and the masks IN the query, so unmasked values never leave the database.
 
 import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import jwt
 from pydantic import BaseModel, ConfigDict
 
 from warpy.core import ids
-from warpy.core.bundle import DATA_SERVICE, AccessRequest, Dataset
+from warpy.core.bundle import DATA_SERVICE, AccessRequest, Dataset, PolicyBundle
 from warpy.core.canonical import digest
 from warpy.core.claims import OperationClaims
 from warpy.core.evidence import AuthorityCheckpoint, DecisionRecord
-from warpy.core.scope import matches
+from warpy.core.scope import call_problems
 from warpy.core.state import AuthorityState, GrantState
 from warpy.core.tokens import TokenError
 from warpy.enforce.credentials import verify_operation_credential
-from warpy.enforce.decide import Denied, ask_policy, policy_context, subject_identity
+from warpy.enforce.decide import Denied, ask_policy, policy_context, require_fresh_authority, subject_identity
 from warpy.enforce.evidence_log import EvidenceLog, EvidenceWriteError
-from warpy.enforce.policy import PolicyEngine
 from warpy.enforce.replica import Replica
+from warpy.ranger.pdp import RangerPdpClient
 
 _IDENTIFIER = re.compile(r"^[a-z_][a-z0-9_]*$")
 
@@ -75,16 +76,15 @@ class ReadDecision:
 class ReadDecider:
     """Decides protected reads for one data boundary (e.g. ``claims-data-1``)."""
 
-    def __init__(self, boundary_id: str, replica: Replica, engine: PolicyEngine, log: EvidenceLog, boundary_jwks,
-                 audience: str = "claims-data", gateway_ids: list[str] | None = None) -> None:
+    def __init__(self, boundary_id: str, replica: Replica, engine: RangerPdpClient, log: EvidenceLog, boundary_jwks,
+                 audience: str = "claims-data", gateway_ids: Sequence[str] = ("gateway-1",)) -> None:
         self.boundary_id = boundary_id
         self.replica = replica
         self.engine = engine
         self.log = log
         self.boundary_jwks = boundary_jwks  # JwksCache for control's GET /v1/boundaries/jwks
         self.audience = audience
-        # Boundaries allowed to issue operation credentials. None = any registered boundary except ourselves.
-        self.gateway_ids = gateway_ids
+        self.gateway_ids = frozenset(gateway_ids)
 
     def decide(self, credential: str | None, request: ReadRequest) -> ReadDecision:
         started = time.perf_counter()
@@ -105,14 +105,25 @@ class ReadDecider:
                 if bundle is None:
                     raise Denied("policy_unavailable", f"no active policy bundle for tenant {op.tenant!r}")
                 policy_version = bundle.version
+                if op.policy_version != policy_version:
+                    raise Denied("policy_unavailable", "the operation credential requires a different policy bundle")
                 decision.dataset = self._check_read_matches(bundle, op, request)  # 5
                 purpose = bundle.purposes.get(op.purpose)  # 6
                 if purpose is None or purpose.version != op.purpose_version or request.dataset in purpose.denied_datasets:
                     raise Denied("dataset_denied", f"purpose {op.purpose}@{op.purpose_version} does not allow dataset {request.dataset!r}")
                 resource = f"{decision.dataset.resource_type}:{request.key}"
-                self._check_scope(chain, resource)  # 7
+                self._check_scope(chain, op, resource, request.destination)  # 7
                 requests = self._policy_requests(state, chain, op, request)
             policy_ids = ask_policy(self.engine, bundle, requests)  # 8
+            with self.replica.locked() as state:
+                require_fresh_authority(self.replica)
+                chain = self._check_chain(state, op)
+                current_bundle = state.bundles.get(op.tenant)
+                if current_bundle is None or current_bundle.version != bundle.version:
+                    raise Denied("policy_unavailable", "the active policy bundle changed during authorization")
+                if self._policy_requests(state, chain, op, request) != requests:
+                    raise Denied("stale_authority", "standing policy inputs changed during authorization")
+                authority = self.replica.checkpoint()
             masks = purpose.masks.get(request.dataset, {})
             decision.restrictions = {
                 "rows": [resource],
@@ -130,6 +141,14 @@ class ReadDecider:
             decision.restrictions = {}
         return decision
 
+    def check_before_read(self, decision: ReadDecision) -> None:
+        """Tie the persisted allow to the authority still present before the query."""
+        if not decision.allowed or decision.record is None or decision.record.authority is None or decision.op is None:
+            raise Denied("evidence_unavailable", "the read has no persisted allow")
+        with self.replica.locked() as state:
+            require_fresh_authority(self.replica, decision.record.authority)
+            self._check_chain(state, decision.op)
+
     # ----- the steps -----------------------------------------------------------
 
     def _verify(self, credential: str | None) -> OperationClaims:
@@ -140,12 +159,13 @@ class ReadDecider:
             op = verify_operation_credential(credential, self.boundary_jwks.get(kid), self.audience)
         except (TokenError, jwt.PyJWTError) as exc:
             raise Denied("invalid_credential", f"operation credential rejected: {exc}") from exc
-        trusted = op.iss in self.gateway_ids if self.gateway_ids is not None else op.iss != self.boundary_id
-        if not trusted:
+        if op.iss not in self.gateway_ids:
             raise Denied("invalid_credential", f"{op.iss!r} is not a gateway allowed to issue operation credentials")
         return op
 
     def _check_chain(self, state: AuthorityState, op: OperationClaims) -> list[GrantState]:
+        if op.exp <= time.time():
+            raise Denied("invalid_credential", "the operation credential expired")
         problems = state.chain_problems(op.grant_id)
         if problems:
             raise Denied("grant_inactive", "; ".join(problems))
@@ -153,9 +173,11 @@ class ReadDecider:
         presented = chain[0]
         if (presented.tenant, presented.deployment_id, presented.run_id) != (op.tenant, op.act.sub, op.act.run):
             raise Denied("grant_inactive", "credential tenant, deployment or run does not match the grant")
+        if (presented.subject, presented.purpose, presented.purpose_version) != (op.sub, op.purpose, op.purpose_version):
+            raise Denied("grant_inactive", "credential subject or purpose does not match the grant")
         return chain
 
-    def _check_read_matches(self, bundle, op: OperationClaims, request: ReadRequest) -> Dataset:
+    def _check_read_matches(self, bundle: PolicyBundle, op: OperationClaims, request: ReadRequest) -> Dataset:
         tool = bundle.tools.get(op.tool)
         if tool is None:
             raise Denied("read_mismatch", f"tool {op.tool!r} is not in the active bundle")
@@ -168,6 +190,8 @@ class ReadDecider:
         approved_key = op.args.get(mapping.key_arg)
         if not isinstance(approved_key, str) or request.key != approved_key:
             raise Denied("read_mismatch", f"key {request.key!r} is not the approved {mapping.key_arg} {approved_key!r}")
+        if op.resource != f"{dataset.resource_type}:{request.key}":
+            raise Denied("read_mismatch", "the read does not match the approved resource")
         extra = [f for f in request.fields if f not in mapping.fields or f not in dataset.columns]
         if not request.fields or extra:
             raise Denied("read_mismatch", f"fields not approved for this tool: {extra or 'none requested'}")
@@ -175,11 +199,12 @@ class ReadDecider:
             raise Denied("read_mismatch", f"destination {request.destination!r} is not the approved recipient {op.recipient!r}")
         return dataset
 
-    def _check_scope(self, chain: list[GrantState], resource: str) -> None:
+    def _check_scope(self, chain: list[GrantState], op: OperationClaims, resource: str, destination: str) -> None:
         for grant in chain:
-            if not any(matches(p, resource) for p in grant.scope.resources):
+            problems = call_problems(grant.scope, op.tool, resource, destination)
+            if problems:
                 where = "" if grant is chain[0] else f" (ancestor grant {grant.grant_id})"
-                raise Denied("out_of_scope", f"resource {resource!r} not in grant scope{where}")
+                raise Denied("out_of_scope", problems[0] + where)
 
     def _policy_requests(self, state: AuthorityState, chain: list[GrantState], op: OperationClaims, request: ReadRequest) -> list[AccessRequest]:
         user, groups = subject_identity(state, chain[-1])

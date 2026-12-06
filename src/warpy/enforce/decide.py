@@ -19,9 +19,7 @@ Every verdict, allow or deny, is written to the evidence log before anything is
 dispatched. A failed write is ``evidence_unavailable`` and is never dispatched.
 
 In observe mode the same pipeline runs and the verdict is recorded with
-``enforced=false``; the call is dispatched even when the verdict is deny, except
-for an invalid token (we never dispatch for a caller we cannot identify) and
-an evidence failure.
+``enforced=false``; observe records the result without dispatching the operation.
 
 The data boundary (``warpy.enforce.data``) reuses ``Denied``, ``subject_identity``,
 ``policy_context`` and ``ask_policy`` from here.
@@ -44,8 +42,8 @@ from warpy.core.scope import call_problems, matches
 from warpy.core.state import AuthorityState, GrantState
 from warpy.core.tokens import TYP_GRANT, TokenError, unverified_claims
 from warpy.enforce.evidence_log import EvidenceLog, EvidenceWriteError
-from warpy.enforce.policy import PolicyEngine
 from warpy.enforce.replica import Replica
+from warpy.ranger.pdp import RangerPdpClient
 
 _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
@@ -72,7 +70,7 @@ class ToolDecision:
     verdict: str = "deny"
     reason: str = ""
     detail: str = ""
-    dispatch: bool = False  # True = the gateway forwards the call (allow, or observe mode)
+    dispatch: bool = False  # True only for an enforced allow
     op_hash: str | None = None  # only for high-risk tools
     grant: GrantClaims | None = None
     grant_chain: list[str] = field(default_factory=list)
@@ -95,7 +93,7 @@ class ToolDecision:
 class ToolDecider:
     """Decides tool calls for one gateway boundary."""
 
-    def __init__(self, boundary_id: str, replica: Replica, engine: PolicyEngine, log: EvidenceLog, grant_jwks, mode: str = "enforce") -> None:
+    def __init__(self, boundary_id: str, replica: Replica, engine: RangerPdpClient, log: EvidenceLog, grant_jwks, mode: str = "enforce") -> None:
         self.boundary_id = boundary_id
         self.replica = replica
         self.engine = engine
@@ -133,8 +131,17 @@ class ToolDecider:
                 self._check_purpose(bundle, chain[0], decision)  # 8
                 requests = self._policy_requests(state, chain, decision)
             decision.policy_ids = ask_policy(self.engine, bundle, requests)  # 9
-            if decision.tool.risk == "high":  # 10
-                with self.replica.locked() as state:
+            with self.replica.locked() as state:
+                # The PDP call can take long enough for authority to change.
+                require_fresh_authority(self.replica)
+                chain = self._check_chain(state, decision)
+                current_bundle = state.bundles.get(decision.tenant)
+                if current_bundle is None or current_bundle.version != bundle.version:
+                    raise Denied("policy_unavailable", "the active policy bundle changed during authorization")
+                if self._policy_requests(state, chain, decision) != requests:
+                    raise Denied("stale_authority", "standing policy inputs changed during authorization")
+                decision.authority = self.replica.checkpoint()
+                if decision.tool.risk == "high":  # 10
                     self._check_approval(state, decision)
             decision.verdict, decision.reason = "allow", "allowed"
         except Denied as denied:
@@ -147,9 +154,19 @@ class ToolDecider:
             decision.verdict, decision.reason, decision.detail = "deny", "evidence_unavailable", str(exc)
             decision.dispatch = False
             return decision
-        observe_dispatch = not decision.enforced and decision.reason != "invalid_token"
-        decision.dispatch = decision.verdict == "allow" or observe_dispatch
+        decision.dispatch = decision.enforced and decision.verdict == "allow"
         return decision
+
+    def check_before_dispatch(self, decision: ToolDecision) -> None:
+        """Tie the persisted allow to the authority still present at dispatch."""
+        if not decision.dispatch or decision.record is None or decision.authority is None:
+            raise Denied("evidence_unavailable", "the tool call has no persisted allow")
+        with self.replica.locked() as state:
+            require_fresh_authority(self.replica, decision.authority)
+            if decision.chain_expires_at <= time.time():
+                raise Denied("grant_inactive", "the grant chain or credential expired before dispatch")
+            if decision.tool.risk == "high":
+                self._check_approval(state, decision)
 
     # ----- the steps -----------------------------------------------------------
 
@@ -165,6 +182,8 @@ class ToolDecider:
 
     def _check_chain(self, state: AuthorityState, decision: ToolDecision) -> list[GrantState]:
         grant = decision.grant
+        if grant.exp <= time.time():
+            raise Denied("invalid_token", "the grant credential expired")
         problems = state.chain_problems(grant.grant_id)
         if problems:
             raise Denied("grant_inactive", "; ".join(problems))
@@ -314,7 +333,16 @@ def policy_context(grant: GrantState, recipient: str | None) -> dict[str, str]:
     return context
 
 
-def ask_policy(engine: PolicyEngine, bundle: PolicyBundle, requests: list[AccessRequest]) -> list[str]:
+def require_fresh_authority(replica: Replica, checked: AuthorityCheckpoint | None = None) -> None:
+    """Reject a stale lease or an authority change after the final decision check."""
+    current = replica.checkpoint()
+    if not current.fresh:
+        raise Denied("stale_authority", "authority replica lease has expired")
+    if checked is not None and current.seq != checked.seq:
+        raise Denied("stale_authority", "authority changed before execution, retry the operation")
+
+
+def ask_policy(engine: RangerPdpClient, bundle: PolicyBundle, requests: list[AccessRequest]) -> list[str]:
     """Ask the engine about [subject request, deployment request]; both must allow.
 
     Returns the matching policy IDs. Any engine error is a deny.

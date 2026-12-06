@@ -110,23 +110,25 @@ class RangerAdmin:
         return created
 
     def ensure_services(self) -> list[str]:
-        """Create the agent-tools and agent-data service instances if missing. Returns the names created.
+        """Create the agent-tools and agent-data (and Trino, if configured) services if missing. Returns names created.
 
         One service instance per type serves every tenant: the tenant is the top
         resource level, and policy names and labels carry the tenant.
         """
+        wanted = [{"name": name, "type": name, "configs": {}} for name in (TOOLS_SERVICE, DATA_SERVICE)]
+        if self.trino_service:
+            # Ranger's built-in "trino" service type requires these connection configs.
+            trino_configs = {
+                "username": "trino",
+                "jdbc.driverClassName": "io.trino.jdbc.TrinoDriver",
+                "jdbc.url": "jdbc:trino://trino:8080",
+            }
+            wanted.append({"name": self.trino_service, "type": "trino", "configs": trino_configs})
         created = []
-        for name in (TOOLS_SERVICE, DATA_SERVICE):
-            if self._get_or_none(f"/service/name/{name}") is None:
-                service = {
-                    "name": name,
-                    "type": name,
-                    "description": "managed by warpy",
-                    "isEnabled": True,
-                    "configs": {},
-                }
-                self._must("POST", "/service", json=service)
-                created.append(name)
+        for service in wanted:
+            if self._get_or_none(f"/service/name/{service['name']}") is None:
+                self._must("POST", "/service", json={**service, "description": "managed by warpy", "isEnabled": True})
+                created.append(service["name"])
         return created
 
     # --- policies ----------------------------------------------------------------

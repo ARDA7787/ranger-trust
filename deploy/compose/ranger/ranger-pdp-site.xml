@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Ranger PDP config for the warpy dev stack. Based on apache/ranger release-ranger-2.9.0
+  dev-support/ranger-docker/scripts/pdp/ranger-pdp-site.xml with Kerberos, JWT and Solr audit removed.
+  Callers authenticate with the X-Forwarded-User header (dev only: put the PDP behind a trusted network).
+-->
+<configuration>
+  <property><name>ranger.pdp.port</name><value>6500</value></property>
+  <property><name>ranger.pdp.log.dir</name><value>/var/log/ranger/pdp</value></property>
+  <property><name>ranger.pdp.ssl.enabled</name><value>false</value></property>
+  <property><name>ranger.pdp.http2.enabled</name><value>true</value></property>
+
+  <property><name>ranger.pdp.authn.types</name><value>header</value></property>
+  <property><name>ranger.pdp.authn.header.enabled</name><value>true</value></property>
+  <property><name>ranger.pdp.authn.header.username</name><value>X-Forwarded-User</value></property>
+  <property><name>ranger.pdp.authn.jwt.enabled</name><value>false</value></property>
+  <property><name>ranger.pdp.authn.kerberos.enabled</name><value>false</value></property>
+
+  <!-- The warpy gateway and data service call as user "warpy" on behalf of subjects and deployments. -->
+  <property><name>ranger.pdp.service.agent-tools.delegation.users</name><value>warpy</value></property>
+  <property><name>ranger.pdp.service.agent-data.delegation.users</name><value>warpy</value></property>
+
+  <property><name>ranger.authz.default.policy.rest.url</name><value>http://ranger:6080</value></property>
+  <property><name>ranger.authz.default.policy.rest.client.username</name><value>admin</value></property>
+  <property><name>ranger.authz.default.policy.rest.client.password</name><value>rangerR0cks!</value></property>
+  <property><name>ranger.authz.default.policy.cache.dir</name><value>/etc/ranger/cache</value></property>
+  <property><name>ranger.authz.default.policy.pollIntervalMs</name><value>5000</value></property>
+
+  <property><name>ranger.authz.audit.is.enabled</name><value>false</value></property>
+</configuration>

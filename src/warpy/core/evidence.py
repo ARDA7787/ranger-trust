@@ -40,7 +40,8 @@ class DecisionRecord(BaseModel):
     workflow_id: str | None = None  # root grant ID: joins everything one task did
     verdict: Verdict
     enforced: bool = True  # False in observe mode: verdict recorded, not applied
-    reason: str
+    reason: str  # stable reason code (CONTRACTS §8), e.g. "out_of_scope"
+    detail: str = ""  # human-readable explanation of the reason
     restrictions: dict = {}  # e.g. {"masks": {...}, "rows": ["case:C-184"], "recipient": "agent"}
     grant_id: str | None = None
     grant_chain: list[str] = []

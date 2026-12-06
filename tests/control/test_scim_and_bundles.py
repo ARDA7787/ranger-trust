@@ -124,6 +124,18 @@ def test_rollback_reactivates_old_bundle_and_never_touches_grants(control):
     assert control.mandate_grant().status_code == 200
 
 
+def test_retiring_a_purpose_revokes_its_grants_and_rollback_cannot_revive_them(control):
+    mandate = control.mandate_grant()
+    assert mandate.status_code == 200, mandate.text
+    grant_id = mandate.json()["grant_id"]
+    review = control.task_grant()  # claim-review stays in the bundle: untouched
+    control.activate(acme_bundle(version="v2", quality=False))
+    assert control.get(f"/v1/grants/{grant_id}")["status"] == "revoked"
+    assert control.get(f"/v1/grants/{review['grant_id']}")["status"] == "active"
+    control.post("/v1/policy-bundles/acme/v1/rollback", role="approver")
+    assert control.get(f"/v1/grants/{grant_id}")["status"] == "revoked"
+
+
 def test_rollback_needs_a_previously_approved_bundle(control):
     control.post("/v1/policy-bundles", {"bundle": acme_bundle(version="v9")}, role="author")
     control.post("/v1/policy-bundles/acme/v9/rollback", role="approver", expect=409)

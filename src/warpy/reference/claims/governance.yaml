@@ -51,10 +51,11 @@ connectors:
             key_arg: case_id
             fields: [attachment_id, filename, content]
       send_summary:
-        description: Send a claim summary to a destination.
+        description: Send a masked summary to the case workspace after approval.
         args: {case_id: string, recipient: string, summary: string}
         resource: "case:{case_id}"
         recipient_arg: recipient
+        risk: high
       approve_payment:
         description: Approve the payout on a claim (high risk, needs a human approval).
         args: {case_id: string, amount: number}
@@ -77,14 +78,14 @@ purposes:
     version: 3
     description: Review a claim assigned to the requesting adjuster.
     trusted_issuers: [claims-system]
-    tools: [claims/get_claim, claims/read_documents, claims/send_summary, claims/approve_payment]
-    destinations: [agent, adjuster-inbox]
+    tools: [claims/get_claim, claims/read_documents, claims/send_summary]
+    destinations: [agent, "case-workspace:*"]
     masks:
       claims: {claimant_phone: partial, claimant_email: redact}
   quality-sampling:
     version: 1
     description: De-identified quality review of sampled claims.
-    trusted_issuers: [warpy-mandates]
+    trusted_issuers: [claims-system, warpy-mandates]
     tools: [claims/get_claim]
     destinations: [agent, quality-report]
     masks:
@@ -96,7 +97,7 @@ purposes:
 tool_access:
   - name: adjusters-use-claims-tools
     groups: [claims-adjusters]
-    tools: [claims/get_claim, claims/read_documents, claims/send_summary, claims/approve_payment]
+    tools: [claims/get_claim, claims/read_documents, claims/send_summary]
     purposes: [claim-review]
   - name: quality-mandates-read-claims
     groups: [claims-quality]
@@ -104,17 +105,17 @@ tool_access:
     purposes: [quality-sampling]
   - name: assistant-deployment-tools
     deployments: [dep-claims-assistant]
-    tools: [claims/get_claim, claims/send_summary, claims/approve_payment, claims/export_case]
+    tools: [claims/get_claim, claims/send_summary]
   - name: specialist-deployment-tools
     deployments: [dep-doc-specialist]
     tools: [claims/get_claim, claims/read_documents]
-  - name: nightly-deployment-tools
-    deployments: [dep-nightly-report]
-    tools: [claims/get_claim]
-  - name: nobody-exports-claim-files
+  - name: reader-deployment-tools
+    deployments: [dep-claim-reader]
+    tools: [claims/read_documents]
+  - name: deny-claims-payout-and-export
     effect: deny
     groups: [public]
-    tools: [claims/export_case]
+    tools: [claims/approve_payment, claims/export_case]
 
 # Standing data policy (compiled to the "agent-data" service; Trino policies for the candidate path).
 data_access:
@@ -127,13 +128,15 @@ data_access:
     datasets: [claims]
     purposes: [quality-sampling]
   - name: claims-deployments-read
-    deployments: [dep-claims-assistant, dep-doc-specialist, dep-nightly-report]
+    deployments: [dep-claims-assistant, dep-doc-specialist, dep-claim-reader]
     datasets: [claims, attachments]
 
 # Who may delegate to whom (compiled to "delegate" access on agent-tools).
 delegation:
   - from: dep-claims-assistant
     to: [dep-doc-specialist]
+  - from: dep-doc-specialist
+    to: [dep-claim-reader]
 
 # Sponsor-approved standing authority for unattended work.
 mandates:
@@ -141,10 +144,10 @@ mandates:
     sponsor: sam
     department: claims-quality
     purpose: quality-sampling
-    deployment: dep-nightly-report
+    deployment: dep-claims-assistant
     scope:
       tools: [claims/get_claim]
-      resources: ["case:*"]
+      resources: ["case:C-184", "case:C-185", "case:C-200"]
       recipients: [agent, quality-report]
     review_date: "2027-03-01"
     trigger: "cron: 0 2 * * *"

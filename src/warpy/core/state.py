@@ -136,6 +136,8 @@ class AuthorityState(BaseModel):
         elif event.type == events.APPROVAL_GRANTED:
             approval = ApprovalState.model_validate(data)
             self.approvals[approval.op_hash] = approval
+        elif event.type == events.POLICY_PAUSED:
+            self.bundles.pop(event.tenant, None)
         elif event.type == events.POLICY_ACTIVATED:
             self.bundles[data["tenant"]] = PolicyBundle.model_validate(data["bundle"])
         # Unknown event types are skipped so older boundaries tolerate newer control planes.
@@ -143,10 +145,14 @@ class AuthorityState(BaseModel):
         return True
 
     def grant_chain(self, grant_id: str) -> list[GrantState]:
-        """Return [grant, parent, ..., root]. Raises KeyError if any link is unknown."""
+        """Return [grant, parent, ..., root] or reject an incomplete or cyclic chain."""
         chain = []
+        seen: set[str] = set()
         current: str | None = grant_id
         while current is not None:
+            if current in seen:
+                raise ValueError(f"grant chain contains a cycle at {current}")
+            seen.add(current)
             grant = self.grants[current]
             chain.append(grant)
             current = grant.parent_id
@@ -164,6 +170,8 @@ class AuthorityState(BaseModel):
             chain = self.grant_chain(grant_id)
         except KeyError as exc:
             return [f"unknown grant {exc.args[0]}"]
+        except ValueError as exc:
+            return [str(exc)]
         problems = []
         tenant = chain[0].tenant
         for grant in chain:
@@ -176,6 +184,8 @@ class AuthorityState(BaseModel):
             run = self.runs.get(grant.run_id)
             if run is None or run.status != "active" or run.tenant != tenant:
                 problems.append(f"run {grant.run_id} is not active")
+            elif run.deployment_id != grant.deployment_id:
+                problems.append(f"run {grant.run_id} belongs to another deployment")
             deployment = self.deployments.get(grant.deployment_id)
             if deployment is None or deployment.status != "active" or deployment.tenant != tenant:
                 problems.append(f"deployment {grant.deployment_id} is not active")

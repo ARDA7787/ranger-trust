@@ -84,6 +84,13 @@ Success `200`:
 ```
 
 Errors `400`: `{"error": "invalid_request|invalid_grant|unauthorized_client|invalid_scope", "error_description": "..."}`.
+Which code: actor/deployment problems, a delegation the policy forbids, or a mandate
+held by another deployment → `unauthorized_client`; run binding problems →
+`invalid_request`; scope problems → `invalid_scope`; everything else (including the
+depth and children caps) → `invalid_grant`.
+
+Every assertion (actor, boundary, task) must carry a fresh `jti`; a reused one is
+rejected (`invalid_grant` here, `401` on the other endpoints).
 
 ### 3a. Root grant from a task assertion (`...:task-assertion`)
 
@@ -124,6 +131,11 @@ Scope = `mandate.scope` (optionally narrowed). `sub = "mandate:<id>"`, `mandate_
 ## 4. warpy-control REST API
 
 JSON in and out. `Auth` column: `op:<role>` operator token with at least that role, `boundary`, `actor`, `none`.
+
+A tenant must be created (`POST /v1/tenants`) before anything refers to it (`404` otherwise).
+Object IDs (principals, deployments, runs, grants, mandates) are globally unique.
+A `started` runtime event for an unknown `run_id` registers an unbound run for the
+calling deployment (so it can be bound in a later token exchange via `run_id`).
 
 ### Registry and catalog
 
@@ -171,7 +183,7 @@ ever sets a revoked grant back to `active`.
 | Method + path | Auth | Body → response |
 |---|---|---|
 | `POST /v1/policy-bundles` | op:author | `{"bundle": PolicyBundle}` → `{"version", "status": "proposed", "author"}` |
-| `POST /v1/policy-bundles/{tenant}/{version}/approve` | op:approver | approver ≠ author, else `403`. Activates it: upserts purposes and mandates (events `purpose.updated`, `mandate.updated`; purposes in the old bundle missing from the new one become `retired`), then `policy.activated` |
+| `POST /v1/policy-bundles/{tenant}/{version}/approve` | op:approver | approver ≠ author, else `403`. Activates it: upserts purposes and mandates (events `purpose.updated`, `mandate.updated`; purposes in the old bundle missing from the new one become `retired` and every grant bound to a retired purpose is revoked), then `policy.activated` |
 | `GET /v1/policy-bundles/{tenant}/active` | op:viewer | the active `PolicyBundle` |
 | `GET /v1/policy-bundles/{tenant}` | op:viewer | history: version, status, author, approver, times |
 | `POST /v1/policy-bundles/{tenant}/{version}/rollback` | op:approver | re-activates an older bundle (new event). Never touches grants. |
@@ -210,7 +222,8 @@ On reconnect resume with `since = applied seq`. A snapshot with
 | `POST /v1/evidence/outcomes` | boundary | `{"outcomes": [Outcome]}` → `{"accepted": n}`; idempotent by `outcome_id` |
 | `GET /v1/evidence/records?tenant=&grant_id=&verdict=&boundary=&since=&limit=` | op:viewer | list |
 | `GET /v1/evidence/trace/{operation_id}` | op:viewer | see below |
-| `POST /v1/evidence/checkpoints` | op:responder | `{"checkpoint_id", "count", "head_hash", "signed_at", "signature", "public_key"}` (Ed25519 over the store's chain head) |
+| `POST /v1/evidence/checkpoints` | op:responder | no body → `{"checkpoint_id", "count", "head_hash", "signed_at", "signature", "public_key"}`. Global (covers all tenants). Ed25519 over the RFC 8785 JSON of `{checkpoint_id, count, head_hash, signed_at}`; `signature` base64, `public_key` PEM |
+| `GET /v1/evidence/access-log` | op:viewer | who read which evidence, when |
 | `GET /v1/evidence/verify?tenant=` | op:viewer | `{"ok", "problems": [...]}`: per-boundary chains + store chain + checkpoints |
 | `GET /v1/evidence/export?tenant=` | op:viewer | `{"tenant", "exported_at", "records", "outcomes", "checkpoints", "public_key"}` |
 

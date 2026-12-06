@@ -230,6 +230,7 @@ class ToolDecider:
             verdict=decision.verdict,
             enforced=decision.enforced,
             reason=decision.reason,
+            detail=decision.detail,
             restrictions=restrictions,
             grant_id=grant.grant_id if grant else None,
             grant_chain=decision.grant_chain,

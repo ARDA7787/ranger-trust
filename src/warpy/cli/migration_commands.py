@@ -95,7 +95,10 @@ def probe_route(http: httpx.Client, target: str, header: str, key: str) -> tuple
         return False, f"UNVERIFIED: unreachable ({exc.__class__.__name__})"
     if response.status_code in REJECTED_STATUSES:
         return True, f"rejected (HTTP {response.status_code})"
-    return False, f"STILL ACCEPTS the shared credential (HTTP {response.status_code})"
+    if response.status_code < 400:
+        return False, f"STILL ACCEPTS the shared credential (HTTP {response.status_code})"
+    # e.g. 404 or 500: not proof that the credential is refused, so it does not pass.
+    return False, f"UNVERIFIED: HTTP {response.status_code}, expected 401/403"
 
 
 def cutover_verify(

@@ -129,6 +129,13 @@ def test_cutover_verify_unprobeable_route_and_extra_targets_fail_closed(fake, ru
     assert "rejected (HTTP 403)" in result.stdout
 
 
+def test_cutover_verify_404_is_not_proof_of_rejection(fake, run_cli):
+    fake.respond("GET", "/v1/routes", [LEGACY])  # the legacy path is not served: fake answers 404
+    result = run_cli("cutover", "verify", "--key", "k")
+    assert result.exit_code == 1
+    assert "UNVERIFIED: HTTP 404, expected 401/403" in result.stdout
+
+
 def test_cutover_verify_needs_key_and_routes(fake, run_cli):
     result = run_cli("cutover", "verify")
     assert result.exit_code == 1 and "--key" in result.stderr

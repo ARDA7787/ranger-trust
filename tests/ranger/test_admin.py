@@ -109,11 +109,11 @@ def test_other_tenants_and_unlabelled_policies_are_left_alone(ranger, gov):
 
 def test_apply_trino_policies_when_configured(ranger, gov):
     fake, url = ranger
-    fake.servicedefs["trino"] = {"name": "trino"}
-    fake.services["trino"] = {"name": "trino", "type": "trino"}
+    fake.servicedefs["trino"] = {"name": "trino"}  # built into Ranger 2.5+
     admin = admin_for(url, trino_service="trino")
     bundle = compile_bundle(gov, version="v1")
     summary = admin.apply(bundle)
+    assert fake.services["trino"]["configs"]["jdbc.driverClassName"] == "io.trino.jdbc.TrinoDriver"
     assert "trino/warpy.acme.mask.claims.claimant_phone" in summary["created"]
     assert admin.drift(bundle) == []
 

@@ -4,20 +4,23 @@
     3b  mandate        -> root grant   (sponsor-approved unattended work)
     3c  parent grant   -> child grant  (delegation: only ever narrows)
 
-Each function runs inside the caller's write transaction and raises
-ExchangeError (an RFC 8693 error code plus a description) on any problem, so
-nothing is half-issued. A grant and the run it is bound to are written together,
-with their outbox events, in that one transaction.
+A grant and its run are written together with their outbox events. Delegation
+asks Ranger before opening the write transaction, then rechecks the local
+authority so a slow policy call cannot delay revocation.
 
 One grant per run (a unique index on grants.run_id): a run that already holds a
 grant can never get a second one, which is what stops two callers from pooling
 grants through one run.
 """
 
+from __future__ import annotations
+
 import json
 import time
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
+import httpx
 from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -26,8 +29,9 @@ from warpy.control import db, states
 from warpy.control.auth import AuthError, consume_jti, verify_actor
 from warpy.control.outbox import append_event
 from warpy.control.settings import ControlSettings
+from warpy.control.store import Store
 from warpy.core import events, ids
-from warpy.core.bundle import TOOLS_SERVICE, AccessRequest, PolicyBundle, evaluate
+from warpy.core.bundle import TOOLS_SERVICE, AccessRequest, PolicyBundle
 from warpy.core.claims import (
     CONTROL_AUDIENCE,
     CONTROL_ISSUER,
@@ -49,6 +53,10 @@ from warpy.core.tokens import (
     unverified_claims,
     verify_jwt,
 )
+
+if TYPE_CHECKING:
+    from warpy.ranger.pdp import RangerPdpClient
+
 
 INVALID_REQUEST = "invalid_request"
 INVALID_GRANT = "invalid_grant"
@@ -110,7 +118,7 @@ def issue_from_task_assertion(
         tools=purpose.tools,
         resources=task.resources,
         recipients=recipients,
-        can_delegate=_may_delegate(bundle, deployment.id),
+        can_delegate=_has_delegation_policy(bundle, deployment.id),
         max_depth=bundle.grant_defaults.max_depth,
         max_children=bundle.grant_defaults.max_children,
     )
@@ -186,50 +194,100 @@ def issue_from_mandate(
 
 
 def issue_delegated(
-    session: Session, settings: ControlSettings, parent_token: str, actor_token: str, scope: str | None, run_id: str | None
+    store: Store,
+    ranger_client: RangerPdpClient | None,
+    parent_token: str,
+    actor_token: str,
+    scope: str | None,
+    run_id: str | None,
 ) -> IssuedGrant:
+    """Authorize against Ranger, then persist only if the approved inputs are still current."""
+    with store.read() as session:
+        _, _, _, bundle, request = _delegation_context(
+            session, store.settings, parent_token, actor_token, consume_actor=False
+        )
+
+    if ranger_client is None:
+        raise ExchangeError(UNAUTHORIZED_CLIENT, "Ranger PDP is not configured for delegation")
+    try:
+        decisions = ranger_client.authorize(bundle, [request])
+    except httpx.HTTPError as exc:
+        raise ExchangeError(UNAUTHORIZED_CLIENT, "Ranger PDP is unavailable for delegation") from exc
+    if len(decisions) != 1 or not decisions[0].allowed:
+        reason = decisions[0].reason if len(decisions) == 1 else "invalid Ranger PDP response"
+        target = request.context["target_deployment"]
+        raise ExchangeError(UNAUTHORIZED_CLIENT, f"{request.user} may not delegate to {target}: {reason}")
+
+    with store.write() as session:
+        claims, parent, child_deployment, current_bundle, current_request = _delegation_context(
+            session, store.settings, parent_token, actor_token, consume_actor=True
+        )
+        if current_bundle != bundle or current_request != request:
+            raise ExchangeError(UNAUTHORIZED_CLIENT, "delegation policy changed during authorization")
+        return _create_child(session, store.settings, claims, parent, child_deployment, bundle, scope, run_id)
+
+
+def _delegation_context(
+    session: Session,
+    settings: ControlSettings,
+    parent_token: str,
+    actor_token: str,
+    *,
+    consume_actor: bool,
+) -> tuple[GrantClaims, db.Grant, db.Deployment, PolicyBundle, AccessRequest]:
+    """Read the grant and deployment state that determines the exact Ranger request."""
     try:
         claims = GrantClaims.model_validate(
             verify_jwt(parent_token, issuer_jwks(settings), typ=TYP_GRANT, audience=GATEWAY_AUDIENCE, issuer=CONTROL_ISSUER)
         )
     except (TokenError, ValidationError) as exc:
         raise ExchangeError(INVALID_GRANT, f"parent grant token is invalid: {exc}") from exc
-    actor, child_deployment = _verify_actor(session, actor_token)
+    _, child_deployment = _verify_actor(session, actor_token, consume=consume_actor)
 
     parent = session.get(db.Grant, claims.grant_id)
     if parent is None:
         raise ExchangeError(INVALID_GRANT, f"unknown parent grant {claims.grant_id}")
     if parent.tenant != child_deployment.tenant:
         raise ExchangeError(INVALID_GRANT, "cross-tenant delegation is not allowed")
+    if (claims.tenant, claims.act.sub, claims.act.run) != (parent.tenant, parent.deployment_id, parent.run_id):
+        raise ExchangeError(INVALID_GRANT, "parent grant token does not match registered authority")
     problems = states.chain_state(session, parent.id).chain_problems(parent.id)
     if problems:
         raise ExchangeError(INVALID_GRANT, "parent grant is not usable: " + "; ".join(problems))
 
     bundle = _active_bundle(session, parent.tenant)
-    decision = evaluate(
-        bundle.policies,
-        AccessRequest(
-            service=TOOLS_SERVICE,
-            user=parent.deployment_id,
-            resource={"tenant": parent.tenant, "server": "*", "tool": "*"},
-            access="delegate",
-            context={"target_deployment": child_deployment.id},
-        ),
+    request = AccessRequest(
+        service=TOOLS_SERVICE,
+        user=parent.deployment_id,
+        resource={"tenant": parent.tenant, "server": "*", "tool": "*"},
+        access="delegate",
+        context={"target_deployment": child_deployment.id},
     )
-    if not decision.allowed:
-        raise ExchangeError(
-            UNAUTHORIZED_CLIENT, f"{parent.deployment_id} may not delegate to {child_deployment.id}: {decision.reason}"
-        )
+    return claims, parent, child_deployment, bundle, request
 
+
+def _create_child(
+    session: Session,
+    settings: ControlSettings,
+    claims: GrantClaims,
+    parent: db.Grant,
+    child_deployment: db.Deployment,
+    bundle: PolicyBundle,
+    scope: str | None,
+    run_id: str | None,
+) -> IssuedGrant:
+    """Apply delegation limits and create the run and child together."""
     now = time.time()
     defaults = bundle.grant_defaults
     parent_scope = Scope.model_validate(parent.scope)
     if parent.depth + 1 > defaults.max_depth:
         raise ExchangeError(INVALID_GRANT, f"delegation depth {parent.depth + 1} exceeds {defaults.max_depth}")
-    children = _count_active(session, db.Grant.parent_id == parent.id, now)
+    children = _count_active(session, parent.tenant, db.Grant.parent_id == parent.id, now)
     if children >= parent_scope.max_children:
         raise ExchangeError(INVALID_GRANT, f"parent already has {children} active children (max {parent_scope.max_children})")
-    descendants = _count_active(session, (db.Grant.root_id == parent.root_id) & (db.Grant.id != parent.root_id), now)
+    descendants = _count_active(
+        session, parent.tenant, (db.Grant.root_id == parent.root_id) & (db.Grant.id != parent.root_id), now
+    )
     if descendants >= defaults.max_active_descendants:
         raise ExchangeError(INVALID_GRANT, f"grant tree already has {descendants} active descendants")
 
@@ -260,15 +318,18 @@ def issue_delegated(
 # --- shared steps ----------------------------------------------------------------
 
 
-def _verify_actor(session: Session, actor_token: str) -> tuple[ActorAssertion, db.Deployment]:
-    """The actor deployment is authentic and active. Also records it as seen."""
+def _verify_actor(
+    session: Session, actor_token: str, *, consume: bool = True
+) -> tuple[ActorAssertion, db.Deployment]:
+    """Verify the actor is active. Record it as seen only when consuming the assertion."""
     try:
-        actor, deployment = verify_actor(session, actor_token)
+        actor, deployment = verify_actor(session, actor_token, consume=consume)
     except AuthError as exc:
         raise ExchangeError(UNAUTHORIZED_CLIENT, str(exc)) from exc
     if deployment.status != "active":
         raise ExchangeError(UNAUTHORIZED_CLIENT, f"deployment {deployment.id} is {deployment.status}")
-    deployment.last_seen = time.time()
+    if consume:
+        deployment.last_seen = time.time()
     return actor, deployment
 
 
@@ -304,8 +365,8 @@ def _active_bundle(session: Session, tenant: str) -> PolicyBundle:
     return bundle
 
 
-def _may_delegate(bundle: PolicyBundle, deployment_id: str) -> bool:
-    """True if some allow policy gives this deployment the ``delegate`` access."""
+def _has_delegation_policy(bundle: PolicyBundle, deployment_id: str) -> bool:
+    """Set the grant capability hint. Ranger still decides each exact child request."""
     return any(
         policy.service == TOOLS_SERVICE
         and policy.effect == "allow"
@@ -334,8 +395,10 @@ def _within(entitled: Scope, requested: Scope | None) -> Scope:
     return requested
 
 
-def _count_active(session: Session, condition, now: float) -> int:
-    query = select(func.count()).select_from(db.Grant).where(condition, db.Grant.status == "active", db.Grant.expires_at > now)
+def _count_active(session: Session, tenant: str, condition, now: float) -> int:
+    query = select(func.count()).select_from(db.Grant).where(
+        db.Grant.tenant == tenant, condition, db.Grant.status == "active", db.Grant.expires_at > now
+    )
     return session.scalar(query) or 0
 
 

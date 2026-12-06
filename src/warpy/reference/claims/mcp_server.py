@@ -189,7 +189,7 @@ def create_app(
         raise ToolFailure("failed", "unknown_tool", name)
 
     def call_once(key: str, name: str, args: dict, op: OperationClaims, token: str) -> dict:
-        """Run the tool at most once per idempotency key; replay the stored result after that."""
+        """Run the tool at most once per (grant, idempotency key); replay the stored result after that."""
         with key_locks_guard:
             lock = key_locks.setdefault(key, threading.Lock())
         with lock:
@@ -229,8 +229,11 @@ def create_app(
             op, token = check_credential(authorization, name, args, idempotency_key)
         except (TokenError, ValueError) as exc:
             return _rpc_error(request_id, UNAUTHORIZED, f"operation credential rejected: {exc}", status=401)
+        # Operation IDs can be chosen by the client, so scope the key to the grant:
+        # one caller must never replay another caller's stored result.
+        key = f"{op.grant_id}:{idempotency_key or op.operation_id}"
         try:
-            result = call_once(idempotency_key or op.operation_id, name, args, op, token)
+            result = call_once(key, name, args, op, token)
         except ToolFailure as failure:
             result = _tool_result({"error": failure.error, "reason": failure.reason, "detail": failure.detail,
                                    **failure.extra}, is_error=True)

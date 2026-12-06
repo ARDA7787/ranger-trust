@@ -18,11 +18,11 @@ DATA_KEY = generate_private_key_pem()
 
 
 def op_credential(tool: str, args: dict, *, operation_id: str = "op_1", aud=None, recipient: str | None = "agent",
-                  key: str = GATEWAY_KEY, kid: str = "gateway-1", typ: str = TYP_OPERATION) -> str:
+                  key: str = GATEWAY_KEY, kid: str = "gateway-1", typ: str = TYP_OPERATION, grant_id: str = "grt_1") -> str:
     now = int(time.time())
     claims = OperationClaims(
         iss=kid, aud=aud or ["claims-mcp", "claims-data"], sub="maya", tenant="acme",
-        act=Actor(sub="dep-claims-assistant", run="run_1"), grant_id="grt_1", operation_id=operation_id,
+        act=Actor(sub="dep-claims-assistant", run="run_1"), grant_id=grant_id, operation_id=operation_id,
         purpose="claim-review", purpose_version=3, tool=tool, args=args, resource=f"case:{args.get('case_id')}",
         recipient=recipient, request_digest=digest({"tool": tool, "args": args}), policy_version="v1",
         iat=now, exp=now + 60, jti=operation_id,
@@ -133,6 +133,16 @@ def test_send_summary_is_idempotent(client: TestClient, db) -> None:
     assert first == second
     count = sqlite3.connect(db).execute("SELECT COUNT(*) FROM sent_messages").fetchone()[0]
     assert count == 1
+
+
+def test_same_operation_id_under_another_grant_is_not_replayed(client: TestClient, db) -> None:
+    args = {"case_id": "C-184", "recipient": "adjuster-inbox", "summary": "s"}
+    first = op_credential("claims/send_summary", args, recipient="adjuster-inbox", operation_id="op_s", grant_id="grt_1")
+    other = op_credential("claims/send_summary", args, recipient="adjuster-inbox", operation_id="op_s", grant_id="grt_9")
+    a = call(client, "send_summary", args, first, key="op_s").json()["result"]
+    b = call(client, "send_summary", args, other, key="op_s").json()["result"]
+    assert a["structuredContent"]["message_id"] != b["structuredContent"]["message_id"]
+    assert sqlite3.connect(db).execute("SELECT COUNT(*) FROM sent_messages").fetchone()[0] == 2
 
 
 def test_approve_payment_updates_status(client: TestClient, db) -> None:

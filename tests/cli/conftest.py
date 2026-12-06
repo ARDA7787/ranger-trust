@@ -72,7 +72,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeControl:
     fake_app = build_app(fake_control)
     monkeypatch.setattr(client_module, "new_http_client", lambda base_url: TestClient(fake_app, base_url=base_url))
     # Make sure the developer's shell environment does not leak into tests.
-    for name in ("WARPY_TOKEN", "WARPY_CONTROL_URL", "WARPY_TENANT"):
+    for name in ("WARPY_TOKEN", "WARPY_CONTROL_URL", "WARPY_TENANT", "WARPY_LEGACY_KEY"):
         monkeypatch.delenv(name, raising=False)
     return fake_control
 

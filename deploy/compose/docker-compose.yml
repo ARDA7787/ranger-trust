@@ -40,6 +40,11 @@ services:
     image: apache/ranger-db:2.9.0
     profiles: *ranger_profiles
     hostname: ranger-db
+    environment:
+      # The published image reads these in its init script but does not set them.
+      POSTGRES_PASSWORD: rangerR0cks!
+      RANGER_DB_USER: rangeradmin
+      RANGER_DB_PASSWORD: rangerR0cks!
     volumes:
       - ranger-db:/var/lib/postgresql/data
     healthcheck:
@@ -58,17 +63,21 @@ services:
       ranger-db:
         condition: service_healthy
     environment:
-      RANGER_VERSION: "2.9.0"
-      RANGER_DB_TYPE: postgres
       KERBEROS_ENABLED: "false"
+      # The image's start script appends these to install.properties on first start.
+      # RANGER_DB_PASSWORD is also the Ranger "admin" UI/API password.
+      POSTGRES_PASSWORD: rangerR0cks!
+      RANGER_DB_USER: rangeradmin
+      RANGER_DB_PASSWORD: rangerR0cks!
     volumes:
-      - ./ranger/install.properties:/opt/ranger/admin/install.properties
+      # Template the start script copies into place (read-only: setup.sh edits the copy, not this file).
+      - ./ranger/install.properties:/home/ranger/scripts/ranger-admin-install.properties:ro
       # Upstream's start script creates demo services (dev_hdfs, dev_hive, ...); warpy does not want them.
       - ./ranger/create-ranger-services.py:/home/ranger/scripts/create-ranger-services.py:ro
     ports:
       - "6080:6080"
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf -u admin:rangerR0cks! http://localhost:6080/service/public/v2/api/servicedef/name/hdfs >/dev/null"]
+      test: ["CMD-SHELL", "curl -sf -u admin:rangerR0cks! http://localhost:6080/service/public/v2/api/servicedef/name/trino >/dev/null"]
       interval: 15s
       timeout: 10s
       retries: 40

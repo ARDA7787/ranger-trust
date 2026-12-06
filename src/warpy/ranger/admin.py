@@ -6,6 +6,7 @@ public REST API v2 with httpx:
     /service/public/v2/api/servicedef   register agent-tools / agent-data (deploy/ranger/*.json)
     /service/public/v2/api/service      create the service instances of those types
     /service/public/v2/api/policy       create, update and delete policies
+    /service/xusers/...                 create the users and groups policies name (Ranger requires them)
 
 warpy only touches policies it owns: those labelled "warpy" and
 "warpy-tenant-<tenant>". Policies are matched by name (names come from the
@@ -20,6 +21,7 @@ change is never instant, and warpy's own grants stay the fast revocation path.
 """
 
 import json
+import secrets
 from pathlib import Path
 
 import httpx
@@ -98,6 +100,18 @@ class RangerAdmin:
             raise RangerAdminError(f"{method} {path}: HTTP 404: {response.text[:500]}")
         return response
 
+    def _xusers(self, method: str, path: str, **kwargs) -> httpx.Response:
+        """Ranger's user/group API lives outside the public v2 API, under /service/xusers."""
+        try:
+            response = self._http.request(method, "/service/xusers" + path, headers={"Accept": "application/json"}, **kwargs)
+        except httpx.HTTPError as error:
+            raise RangerAdminError(f"{method} xusers{path}: Ranger Admin unreachable: {error}") from error
+        # A missing user or group is "400 DATA_NOT_FOUND" in Ranger 2.9, not 404.
+        missing = response.status_code == 404 or (response.status_code == 400 and "DATA_NOT_FOUND" in response.text)
+        if response.status_code >= 400 and not (method == "GET" and missing):
+            raise RangerAdminError(f"{method} xusers{path}: HTTP {response.status_code}: {response.text[:500]}")
+        return response
+
     # --- service definitions and services ---------------------------------------
 
     def ensure_service_defs(self) -> list[str]:
@@ -131,6 +145,45 @@ class RangerAdmin:
                 created.append(service["name"])
         return created
 
+    # --- principals --------------------------------------------------------------
+
+    def ensure_principals(self, bundle: PolicyBundle) -> list[str]:
+        """Create the users and groups the bundle's policies name. Returns "user:x" / "group:y" created.
+
+        Ranger refuses a policy that names an unknown user or group. warpy is
+        the source of persons, mandates and deployments (WARPY_PLAN §4), so it
+        registers them here as eligibility principals. Users get a random
+        password nobody keeps: they exist to be named in policies, not to log in.
+        """
+        users: set[str] = set()
+        groups: set[str] = set()
+        for policies in self._compiled(bundle).values():
+            for policy in policies:
+                for kind in ("policyItems", "denyPolicyItems", "dataMaskPolicyItems", "rowFilterPolicyItems"):
+                    for item in policy.get(kind) or []:
+                        users.update(u for u in item.get("users") or [] if u != "{USER}")
+                        groups.update(g for g in item.get("groups") or [] if g != "public")
+        created = []
+        for group in sorted(groups):
+            if self._xusers("GET", f"/groups/groupName/{group}").status_code >= 400:
+                self._xusers("POST", "/secure/groups", json={"name": group, "description": "managed by warpy"})
+                created.append(f"group:{group}")
+        for user in sorted(users):
+            if self._xusers("GET", f"/users/userName/{user}").status_code >= 400:
+                body = {
+                    "name": user,
+                    "firstName": user,
+                    "password": "Wp1-" + secrets.token_urlsafe(24),
+                    "userRoleList": ["ROLE_USER"],
+                    "groupNameList": [],
+                    "status": 1,
+                    "isVisible": 1,
+                    "description": "managed by warpy",
+                }
+                self._xusers("POST", "/secure/users", json=body)
+                created.append(f"user:{user}")
+        return created
+
     # --- policies ----------------------------------------------------------------
 
     def _services(self) -> list[str]:
@@ -160,6 +213,7 @@ class RangerAdmin:
         """
         self.ensure_service_defs()
         self.ensure_services()
+        self.ensure_principals(bundle)
         summary: dict[str, list[str]] = {"created": [], "updated": [], "deleted": []}
         for service, wanted in self._compiled(bundle).items():
             existing = {p["name"]: p for p in self.policies(service)}

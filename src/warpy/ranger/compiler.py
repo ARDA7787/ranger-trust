@@ -5,10 +5,8 @@
     compile_ranger_policies(bundle) -> Ranger Admin policy JSON (see warpy.ranger.ranger_json)
     diff_bundles(old, new)          -> readable plan lines for `warpy plan`
 
-The bundle's ``policies`` follow Ranger's model so the local evaluator
-(``warpy.core.bundle.evaluate``) and Ranger's PDP decide the same way. Policy IDs
-are derived from rule names ("tools:adjusters-use-claims-tools") so they stay
-stable across recompiles and show up readably in evidence records.
+Bundle policies are published to Apache Ranger. Policy IDs are derived from rule
+names so the review and publication paths can correlate the same rule.
 """
 
 from datetime import UTC, datetime

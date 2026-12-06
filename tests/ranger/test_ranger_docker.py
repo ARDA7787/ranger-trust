@@ -51,7 +51,7 @@ def test_register_apply_and_drift_on_real_ranger(admin):
     live = {p["name"]: p for p in admin.policies("agent-tools")}
     adjusters = live["warpy.dockertest.tools:adjusters-use-claims-tools"]
     assert "warpy-version-d1" in adjusters["policyLabels"]
-    assert adjusters["policyItems"][0]["conditions"] == [{"type": "purposes", "values": ["claim-review"]}]
+    assert adjusters["resources"]["purpose"]["values"] == ["v-claim-review"]
 
     # Regrouping rules onto identical resources must not trip Ranger's uniqueness check.
     changed = copy.deepcopy(gov)

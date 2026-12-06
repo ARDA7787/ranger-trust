@@ -1,0 +1,167 @@
+{
+  "name": "agent-tools",
+  "label": "Warpy agent tools",
+  "description": "Standing policy for AI agent tool calls (invoke) and delegation between deployments (delegate). Compiled from governance.yaml by warpy.",
+  "implClass": "",
+  "options": {
+    "enableDenyAndExceptionsInPolicies": "true",
+    "rrnResourceSepChar": "/"
+  },
+  "configs": [],
+  "resources": [
+    {
+      "itemId": 1,
+      "name": "tenant",
+      "type": "string",
+      "level": 10,
+      "parent": "",
+      "mandatory": true,
+      "lookupSupported": false,
+      "recursiveSupported": false,
+      "excludesSupported": true,
+      "matcher": "org.apache.ranger.plugin.resourcematcher.RangerDefaultResourceMatcher",
+      "matcherOptions": {
+        "wildCard": "true",
+        "ignoreCase": "false"
+      },
+      "validationRegEx": "",
+      "label": "Tenant",
+      "description": "warpy tenant ID, e.g. acme"
+    },
+    {
+      "itemId": 2,
+      "name": "server",
+      "type": "string",
+      "level": 20,
+      "parent": "tenant",
+      "mandatory": true,
+      "lookupSupported": false,
+      "recursiveSupported": false,
+      "excludesSupported": true,
+      "matcher": "org.apache.ranger.plugin.resourcematcher.RangerDefaultResourceMatcher",
+      "matcherOptions": {
+        "wildCard": "true",
+        "ignoreCase": "false"
+      },
+      "validationRegEx": "",
+      "label": "MCP server",
+      "description": "MCP server behind the gateway, e.g. claims"
+    },
+    {
+      "itemId": 3,
+      "name": "tool",
+      "type": "string",
+      "level": 30,
+      "parent": "server",
+      "mandatory": true,
+      "lookupSupported": false,
+      "recursiveSupported": false,
+      "excludesSupported": true,
+      "matcher": "org.apache.ranger.plugin.resourcematcher.RangerDefaultResourceMatcher",
+      "matcherOptions": {
+        "wildCard": "true",
+        "ignoreCase": "false"
+      },
+      "validationRegEx": "",
+      "label": "Tool",
+      "description": "Tool name on the server, e.g. get_claim"
+    },
+    {
+      "itemId": 4,
+      "name": "purpose",
+      "type": "string",
+      "level": 40,
+      "parent": "tool",
+      "mandatory": true,
+      "lookupSupported": false,
+      "recursiveSupported": false,
+      "excludesSupported": true,
+      "matcher": "org.apache.ranger.plugin.resourcematcher.RangerDefaultResourceMatcher",
+      "matcherOptions": {
+        "wildCard": "true",
+        "ignoreCase": "false"
+      },
+      "validationRegEx": "",
+      "label": "Purpose",
+      "description": "Verified Warpy purpose for the requested operation"
+    },
+    {
+      "itemId": 5,
+      "name": "deployment",
+      "type": "string",
+      "level": 50,
+      "parent": "purpose",
+      "mandatory": true,
+      "lookupSupported": false,
+      "recursiveSupported": false,
+      "excludesSupported": true,
+      "matcher": "org.apache.ranger.plugin.resourcematcher.RangerDefaultResourceMatcher",
+      "matcherOptions": {
+        "wildCard": "true",
+        "ignoreCase": "false"
+      },
+      "validationRegEx": "",
+      "label": "Deployment",
+      "description": "Verified Warpy deployment for the requested operation"
+    },
+    {
+      "itemId": 6,
+      "name": "recipient",
+      "type": "string",
+      "level": 60,
+      "parent": "deployment",
+      "mandatory": true,
+      "lookupSupported": false,
+      "recursiveSupported": false,
+      "excludesSupported": true,
+      "matcher": "org.apache.ranger.plugin.resourcematcher.RangerDefaultResourceMatcher",
+      "matcherOptions": {
+        "wildCard": "true",
+        "ignoreCase": "false"
+      },
+      "validationRegEx": "",
+      "label": "Recipient",
+      "description": "Verified Warpy recipient for the requested operation"
+    },
+    {
+      "itemId": 7,
+      "name": "target_deployment",
+      "type": "string",
+      "level": 70,
+      "parent": "recipient",
+      "mandatory": true,
+      "lookupSupported": false,
+      "recursiveSupported": false,
+      "excludesSupported": true,
+      "matcher": "org.apache.ranger.plugin.resourcematcher.RangerDefaultResourceMatcher",
+      "matcherOptions": {
+        "wildCard": "true",
+        "ignoreCase": "false"
+      },
+      "validationRegEx": "",
+      "label": "Target deployment",
+      "description": "Verified Warpy target deployment for the requested operation",
+      "isValidLeaf": true
+    }
+  ],
+  "accessTypes": [
+    {
+      "itemId": 1,
+      "name": "invoke",
+      "label": "invoke"
+    },
+    {
+      "itemId": 2,
+      "name": "delegate",
+      "label": "delegate"
+    },
+    {
+      "itemId": 100,
+      "name": "probe",
+      "label": "Policy readiness probe"
+    }
+  ],
+  "policyConditions": [],
+  "contextEnrichers": [],
+  "enums": []
+}

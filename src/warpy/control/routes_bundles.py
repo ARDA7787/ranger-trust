@@ -5,7 +5,7 @@ Separation of duties: an ``author`` proposes, a DIFFERENT person with the
 
 1. upsert every purpose of the bundle (``purpose.updated``); every purpose
    version of the tenant that is NOT in the new bundle becomes ``retired``,
-   which makes grants bound to it unusable at every boundary;
+   and every grant bound to it is revoked (cascading);
 2. upsert every mandate (``mandate.updated``);
 3. ``policy.activated`` with the full bundle.
 
@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from warpy.control import db, states
+from warpy.control import db, revocation, states
 from warpy.control.auth import OperatorIdentity, require_operator
 from warpy.control.outbox import append_event
 from warpy.control.store import Store, get_store
@@ -70,6 +70,14 @@ def activate(session: Session, row: db.PolicyBundleRow) -> int:
         if (purpose.name, purpose.version) not in in_bundle:
             purpose.status = "retired"
             append_event(session, tenant, events.PURPOSE_UPDATED, states.purpose_state(purpose).model_dump(mode="json"))
+            # Retiring a purpose revokes the grants bound to it, so a later rollback
+            # that brings the purpose back can never revive them (revocations are tombstones).
+            bound = revocation.active_root_grants(session, tenant, purpose=purpose.name, purpose_version=purpose.version)
+            if bound:
+                revocation.revoke_trees(
+                    session, tenant, [g.id for g in bound], f"purpose {purpose.name}@{purpose.version} retired",
+                    requested_by="policy-activation", target=f"purpose:{purpose.name}@{purpose.version}",
+                )
 
     for mandate_def in bundle.mandates.values():
         mandate = session.get(db.Mandate, mandate_def.id)

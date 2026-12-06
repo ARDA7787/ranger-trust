@@ -133,10 +133,11 @@ class PolicyBundle(_Model):
     datasets: dict[str, Dataset] = {}
     policies: list[Policy] = []
     mandates: dict[str, MandateDef] = {}
+    ranger_policy_versions: dict[str, int] = {}
 
     def content_digest(self) -> str:
-        """Digest of everything except the version label, used for drift checks."""
-        return digest(self.model_dump(mode="json", exclude={"version"}))
+        """Hash the policy content independently of the installed Ranger policy IDs."""
+        return digest(self.model_dump(mode="json", exclude={"version", "ranger_policy_versions"}))
 
 
 class AccessRequest(_Model):
@@ -153,6 +154,7 @@ class AccessRequest(_Model):
 class AccessResult(_Model):
     allowed: bool
     policy_id: str | None = None
+    policy_version: int | None = None
     reason: str
 
 

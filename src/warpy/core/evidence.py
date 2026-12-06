@@ -83,6 +83,14 @@ def record_hash(record: DecisionRecord) -> str:
     return digest(record.model_dump(mode="json", exclude={"hash"}))
 
 
+def _matches_record_hash(record: DecisionRecord) -> bool:
+    if record.hash == record_hash(record):
+        return True
+    # Records sealed before the detail field was added omit it from the hash.
+    # Only the empty default can be omitted, so adding text still breaks the seal.
+    return record.detail == "" and record.hash == digest(record.model_dump(mode="json", exclude={"hash", "detail"}))
+
+
 def seal(record: DecisionRecord, prev_hash: str) -> DecisionRecord:
     """Return a copy of ``record`` linked to ``prev_hash`` with its own hash filled in."""
     linked = record.model_copy(update={"prev_hash": prev_hash, "hash": ""})
@@ -96,7 +104,7 @@ def verify_chain(records: list[DecisionRecord]) -> list[str]:
     for record in records:
         if record.prev_hash != prev:
             problems.append(f"{record.record_id}: chain broken (prev_hash mismatch)")
-        if record.hash != record_hash(record):
+        if not _matches_record_hash(record):
             problems.append(f"{record.record_id}: content was modified")
         prev = record.hash
     return problems

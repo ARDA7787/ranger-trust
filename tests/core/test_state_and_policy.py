@@ -4,6 +4,7 @@ import time
 
 from warpy.core import events
 from warpy.core.bundle import AccessRequest, Policy, evaluate
+from warpy.core.canonical import digest
 from warpy.core.events import Event
 from warpy.core.evidence import DecisionRecord, seal, verify_chain, GENESIS_HASH
 from warpy.core.scope import Scope
@@ -152,3 +153,15 @@ def test_evidence_chain_detects_tampering():
     assert verify_chain(records) == []
     records[1] = records[1].model_copy(update={"verdict": "deny"})
     assert verify_chain(records) != []
+
+
+def test_evidence_chain_accepts_records_sealed_before_detail_was_added():
+    record = DecisionRecord(
+        record_id="rec_legacy", tenant="acme", boundary="gateway", boundary_id="gateway-1",
+        operation_id="op_legacy", verdict="deny", reason="out_of_scope", action="claims/get_claim",
+        decided_at=1.0,
+    )
+    legacy_content = record.model_dump(mode="json", exclude={"hash", "detail"})
+    legacy_record = DecisionRecord.model_validate({**legacy_content, "hash": digest(legacy_content)})
+    assert verify_chain([legacy_record]) == []
+    assert verify_chain([legacy_record.model_copy(update={"detail": "A different explanation"})])

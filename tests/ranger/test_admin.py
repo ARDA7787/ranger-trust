@@ -34,6 +34,10 @@ def test_apply_to_empty_ranger(ranger, gov):
     summary = admin_for(url).apply(bundle)
     assert set(fake.servicedefs) == {"agent-tools", "agent-data"}
     assert set(fake.services) == {"agent-tools", "agent-data"}
+    # Ranger refuses policies naming unknown principals, so apply registers them first.
+    assert {"claims-adjusters", "claims-quality"} <= fake.groups
+    assert fake.users == {"dep-claims-assistant", "dep-doc-specialist", "dep-nightly-report"}
+    assert admin_for(url).ensure_principals(bundle) == []  # idempotent
     compiled = compile_ranger_policies(bundle)
     assert len(summary["created"]) == len(compiled["agent-tools"]) + len(compiled["agent-data"])
     assert summary["updated"] == summary["deleted"] == []

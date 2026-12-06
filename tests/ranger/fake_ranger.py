@@ -23,6 +23,8 @@ class FakeRanger:
         self.servicedefs: dict[str, dict] = {}
         self.services: dict[str, dict] = {}
         self.policies: dict[int, dict] = {}
+        self.users: set[str] = set()
+        self.groups: set[str] = {"public"}
         self.next_id = 1
         self.app = self._build_app()
 
@@ -34,6 +36,14 @@ class FakeRanger:
     def _check_policy(self, policy: dict, policy_id: int | None) -> None:
         if policy["service"] not in self.services:
             raise HTTPException(400, f"service {policy['service']} does not exist")
+        for kind in ("policyItems", "denyPolicyItems", "dataMaskPolicyItems", "rowFilterPolicyItems"):
+            for item in policy.get(kind) or []:
+                for group in item.get("groups") or []:
+                    if group not in self.groups:
+                        raise HTTPException(400, f"Group name: {group} specified in policy does not exist")
+                for user in item.get("users") or []:
+                    if user != "{USER}" and user not in self.users:
+                        raise HTTPException(400, f"User name: {user} specified in policy does not exist")
         signature = json.dumps(policy["resources"], sort_keys=True)
         for other_id, other in self.policies.items():
             if other_id == policy_id or other["service"] != policy["service"]:
@@ -75,6 +85,38 @@ class FakeRanger:
                 raise HTTPException(400, f"service type {body['type']} unknown")
             self.services[body["name"]] = {**body, "id": len(self.services) + 1}
             return self.services[body["name"]]
+
+        def not_found(name: str) -> HTTPException:
+            # Ranger 2.9 answers 400 DATA_NOT_FOUND for a missing user or group.
+            return HTTPException(400, {"msgDesc": f"{name} is Not Found", "messageList": [{"name": "DATA_NOT_FOUND"}]})
+
+        @app.get("/service/xusers/groups/groupName/{name}")
+        def get_group(name: str, request: Request) -> dict:
+            self._check_auth(request)
+            if name not in self.groups:
+                raise not_found(name)
+            return {"name": name}
+
+        @app.post("/service/xusers/secure/groups")
+        def create_group(body: dict, request: Request) -> dict:
+            self._check_auth(request)
+            self.groups.add(body["name"])
+            return body
+
+        @app.get("/service/xusers/users/userName/{name}")
+        def get_user(name: str, request: Request) -> dict:
+            self._check_auth(request)
+            if name not in self.users:
+                raise not_found(name)
+            return {"name": name}
+
+        @app.post("/service/xusers/secure/users")
+        def create_user(body: dict, request: Request) -> dict:
+            self._check_auth(request)
+            if len(body.get("password", "")) < 8:
+                raise HTTPException(400, "password too weak")
+            self.users.add(body["name"])
+            return {**body, "password": "*****"}
 
         @app.get(base + "/service/{service}/policy")
         def list_policies(service: str, request: Request) -> list[dict]:

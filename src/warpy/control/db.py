@@ -200,7 +200,7 @@ class PolicyBundleRow(Base):
     __tablename__ = "policy_bundles"
     tenant: Mapped[str] = mapped_column(String, primary_key=True)
     version: Mapped[str] = mapped_column(String, primary_key=True)
-    # proposed -> active -> superseded (and back to active on rollback)
+    # proposed -> approved -> active -> paused -> superseded
     status: Mapped[str] = mapped_column(String, default="proposed")
     author: Mapped[str] = mapped_column(String)
     approver: Mapped[str | None] = mapped_column(String, nullable=True)

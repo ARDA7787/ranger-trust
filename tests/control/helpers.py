@@ -187,8 +187,22 @@ class Harness:
         return self
 
     def activate(self, bundle: dict) -> dict:
+        tenant, version = bundle["tenant"], bundle["version"]
         self.post("/v1/policy-bundles", {"bundle": bundle}, role="author")
-        return self.post(f"/v1/policy-bundles/{bundle['tenant']}/{bundle['version']}/approve", role="approver")
+        self.post(f"/v1/policy-bundles/{tenant}/{version}/approve", role="approver")
+        return self.publish(tenant, version)
+
+    def publish(self, tenant: str, version: str) -> dict:
+        self.post(f"/v1/policy-bundles/{tenant}/pause", role="approver")
+        return self.post(
+            f"/v1/policy-bundles/{tenant}/{version}/activate",
+            {"ranger_policy_versions": {"agent-tools": 1, "agent-data": 1, "trino": 1}},
+            role="approver",
+        )
+
+    def rollback(self, version: str, tenant: str = "acme") -> dict:
+        self.post(f"/v1/policy-bundles/{tenant}/{version}/rollback", role="approver")
+        return self.publish(tenant, version)
 
     # --- assertions --------------------------------------------------------------
 

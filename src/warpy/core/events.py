@@ -14,6 +14,7 @@ Event ``data`` shapes, by type:
     purpose.updated     PurposeState
     mandate.updated     MandateState
     approval.granted    ApprovalState
+    policy.paused       {"tenant": str, "version": str}
     policy.activated    {"tenant": str, "version": str, "bundle": PolicyBundle}
 """
 
@@ -27,6 +28,7 @@ PRINCIPAL_UPDATED = "principal.updated"
 PURPOSE_UPDATED = "purpose.updated"
 MANDATE_UPDATED = "mandate.updated"
 APPROVAL_GRANTED = "approval.granted"
+POLICY_PAUSED = "policy.paused"
 POLICY_ACTIVATED = "policy.activated"
 
 ALL_TYPES = [
@@ -38,6 +40,7 @@ ALL_TYPES = [
     PURPOSE_UPDATED,
     MANDATE_UPDATED,
     APPROVAL_GRANTED,
+    POLICY_PAUSED,
     POLICY_ACTIVATED,
 ]
 

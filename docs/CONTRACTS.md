@@ -15,9 +15,11 @@ Design background: `WARPY_PLAN.md`. Team rules: `AGENTS.md`.
 
 ## 1. Processes, ports and IDs (local reference stack)
 
-`warpy up` starts everything in one Python process (one uvicorn server per
-component, each in its own thread). Acceptance tests start the same stack on
-free ports.
+`warpy up` starts the Python components (one uvicorn server per component, each
+in its own thread) and connects to configured Ranger Admin, Ranger PDP,
+PostgreSQL, and Trino services. The acceptance suite uses the same entry points
+and runs in GitHub Actions. A missing or unverified Ranger dependency leaves
+affected protected routes unavailable.
 
 | Component | Default port | Boundary / issuer ID | Module |
 |---|---|---|---|
@@ -36,9 +38,9 @@ in memory; nothing secret is committed.
 | Kind | IDs |
 |---|---|
 | People | `maya` (groups `claims-adjusters`), `dev` (`claims-adjusters`), `sam` (`claims-quality`, sponsor of the mandate) |
-| Agents → version → deployment | `claims-assistant` → `claims-assistant@1` → `dep-claims-assistant` (shared by Maya and Dev); `doc-specialist` → `doc-specialist@1` → `dep-doc-specialist`; `nightly-report` → `nightly-report@1` → `dep-nightly-report` |
-| Purposes | `claim-review@3` (issuer `claims-system`), `quality-sampling@1` (issuer `warpy-mandates`) |
-| Mandate | `mdt-nightly-quality` (sponsor `sam`, deployment `dep-nightly-report`) |
+| Agents → version → deployment | `claims-assistant` → `claims-assistant@1` → `dep-claims-assistant` (Maya, Dev, and the nightly job); `doc-specialist` → `doc-specialist@1` → `dep-doc-specialist` |
+| Purposes | `claim-review@3` (issuer `claims-system`), `quality-sampling@1` (issuers `claims-system`, `warpy-mandates`) |
+| Mandate | `mdt-nightly-quality` (sponsor `sam`, deployment `dep-claims-assistant`) |
 | Cases | `C-184`, `C-185` assigned to Maya; `C-200` assigned to Dev; `C-201` unassigned |
 | Second tenant | `globex` with person `gina` and deployment `dep-globex-bot` (for cross-tenant tests) |
 
@@ -56,6 +58,7 @@ Governance for `acme`: `src/warpy/reference/claims/governance.yaml`.
 | Business system → control | `TaskAssertion` JWT (`typ warpy-task+jwt`) as RFC 8693 `subject_token`; verified with the issuer JWKS registered via `POST /v1/issuers`. |
 | Agent run → gateway | `Authorization: Bearer <grant token>` (`typ warpy-grant+jwt`, `aud warpy-gateway`), verified with control's `GET /.well-known/jwks.json`. |
 | Gateway → tool server → data service | `Authorization: Bearer <operation credential>` (`typ warpy-op+jwt`), signed by the gateway's boundary key, verified with control's `GET /v1/boundaries/jwks` (kid = boundary ID). |
+| Data service → Trino | A short-lived signed JWT with a dedicated issuer and audience. Trino verifies the issuer and audience and maps its subject to the same effective Ranger user for that read. |
 
 All assertions sent to control use `aud = "warpy"` and live at most 300 s.
 Control rejects a reused assertion `jti` (replay).
@@ -121,7 +124,7 @@ Scope = `mandate.scope` (optionally narrowed). `sub = "mandate:<id>"`, `mandate_
 `subject_token` is the parent's grant JWT; `actor_token` is the CHILD deployment's assertion.
 
 1. Parent token valid; parent chain usable (`AuthorityState.chain_problems` semantics); same tenant as the child deployment (cross-tenant → `invalid_grant`).
-2. Standing policy allows delegation: `AccessRequest(service="agent-tools", user=<parent deployment>, resource={"tenant": t, "server": "*", "tool": "*"}, access="delegate", context={"target_deployment": <child deployment>})`.
+2. Ranger PDP allows delegation: `AccessRequest(service="agent-tools", user=<parent deployment>, resource={"tenant": t, "server": "*", "tool": "*"}, access="delegate", context={"target_deployment": <child deployment>})`. An unavailable or unverified PDP decision is a denial. The bundle's declaration of delegation capability is a scope hint; Ranger decides the exact handoff.
 3. Caps: child depth ≤ `grant_defaults.max_depth`; parent's active children < `parent.scope.max_children`; active grants in the root's tree < `grant_defaults.max_active_descendants`.
 4. `child.scope = narrow(parent.scope, requested)`; `expires_at = min(parent.expires_at, now + ttl_seconds)`.
 5. New child run with `parent_run_id = parent.run_id`. Token `act = {sub: child_dep, run: child_run, act: <parent token act>}`.
@@ -183,10 +186,18 @@ ever sets a revoked grant back to `active`.
 | Method + path | Auth | Body → response |
 |---|---|---|
 | `POST /v1/policy-bundles` | op:author | `{"bundle": PolicyBundle}` → `{"version", "status": "proposed", "author"}` |
-| `POST /v1/policy-bundles/{tenant}/{version}/approve` | op:approver | approver ≠ author, else `403`. Activates it: upserts purposes and mandates (events `purpose.updated`, `mandate.updated`; purposes in the old bundle missing from the new one become `retired` and every grant bound to a retired purpose is revoked), then `policy.activated` |
+| `POST /v1/policy-bundles/{tenant}/{version}/approve` | op:approver | approver ≠ author, else `403`. Records approval for publication. |
+| `POST /v1/policy-bundles/{tenant}/pause` | op:approver | Withdraws the tenant's active bundle and emits `policy.paused` before replacing policies at Ranger. |
+| `POST /v1/policy-bundles/{tenant}/{version}/activate` | op:approver | `{"ranger_policy_versions": {"<policy ID>": <revision>}}` recorded after live verification. Activates the approved bundle, upserts purposes and mandates, revokes grants bound to retired purposes, then emits `policy.activated`. |
+| `GET /v1/policy-bundles/{tenant}/{version}` | op:viewer | The bundle requested for Ranger publication. |
 | `GET /v1/policy-bundles/{tenant}/active` | op:viewer | the active `PolicyBundle` |
 | `GET /v1/policy-bundles/{tenant}` | op:viewer | history: version, status, author, approver, times |
-| `POST /v1/policy-bundles/{tenant}/{version}/rollback` | op:approver | re-activates an older bundle (new event). Never touches grants. |
+| `POST /v1/policy-bundles/{tenant}/{version}/rollback` | op:approver | Prepares an older approved bundle for Ranger publication and activation. Grant revocations remain in force. |
+
+The publisher pauses the tenant, waits for the enforcing boundaries to observe
+the pause or expire their leases, then applies the approved bundle. It checks
+Ranger Admin drift and the loaded revision via PDP and Trino before activation.
+The installed Ranger policy versions are kept separately from the content digest.
 
 ### Change stream (boundaries)
 
@@ -208,9 +219,10 @@ event: heartbeat
 data: {"head_seq": 41, "time": 1764800001.0}
 ```
 
-**Lease rule (replica side):** keep `lease_until`. On a heartbeat whose `head_seq`
-≤ the replica's applied `seq`, set `lease_until = now + lease_seconds` (default 10 s).
-When `now > lease_until`, every decision is `deny` with reason `stale_authority`.
+**Lease rule (replica side):** renew a monotonic deadline only from a fresh
+heartbeat at the replica's applied position. Account for heartbeat age within the
+lease duration (default 10 s). An expired deadline denies with `stale_authority`.
+Keep the wall-clock `lease_until` for operator evidence.
 On reconnect resume with `since = applied seq`. A snapshot with
 `seq` below the applied `seq` is ignored.
 
@@ -303,8 +315,8 @@ Then on allow: mint the operation credential, dispatch, write outcomes
 `request_digest = digest({"tool", "args", "resource", "recipient"})`.
 
 **Observe mode** (`mode="observe"`): run the same pipeline, record the verdict with
-`enforced=false`, and dispatch even on deny (tokens must still verify: an invalid
-token is never dispatched). `warpy observe report` reads these records.
+`enforced=false`, and return the proposed verdict without dispatch. `warpy observe report`
+reads these records.
 
 ### Operation credential
 
@@ -353,10 +365,12 @@ The tool server forwards the operation credential unchanged.
 
 Restrictions on allow: `{"rows": ["case:C-184"], "columns": fields, "masks": {col: mask}}`
 (masks = purpose masks for that dataset, limited to the requested fields). The
-data service records a read binding (tenant, grant, read op, parent op, digest,
-backend identity, expiry), runs the query built by `warpy.enforce.data.build_select`
-(row filter + masks are applied IN the SQL), then writes an Outcome `confirmed`
-with the receipt (`query_id`, `row_count`).
+data service uses a signed per-read Trino principal `warpy:<tenant>:<purpose>:<nonce>`.
+It records the principal, tenant, grant, read op, parent op, canonical read digest,
+dataset, approved columns and destination in PostgreSQL. A binding expires by the
+earliest grant, operation credential, or authority lease deadline. Ranger's native
+Trino policies evaluate that principal and enforce the row and mask restrictions.
+Record `confirmed` with the query ID supplied by Trino, linked to both operations.
 
 Masks: `redact` → `'***'`; `partial` → `'***' || substr(col, -4)`; `null` → `NULL`.
 
@@ -372,8 +386,8 @@ expects `401` from every enumerated route that uses the shared key.
 | Owner | Must export |
 |---|---|
 | control | `warpy.control.settings.ControlSettings` (`database_url`, `issuer_key_pem: str \| None`, `operator_tokens: dict[str, {"name", "role"}]`, `heartbeat_seconds=1.0`); `warpy.control.app.create_app(settings) -> FastAPI` |
-| enforce | `warpy.enforce.replica.Replica(control_url, boundary_id, key_pem, lease_seconds=10.0)` with `.start()`, `.stop()`, `.sync_once()`, `.state: AuthorityState`, `.is_fresh() -> bool`, `.checkpoint() -> AuthorityCheckpoint`; `warpy.enforce.policy.PolicyEngine` protocol `authorize(bundle, requests) -> list[AccessResult]`, `LocalPolicyEngine`, `RangerPdpEngine(url)`; `warpy.enforce.evidence_log.EvidenceLog(path)` with `.write(record) -> DecisionRecord`, `.add_outcome(outcome)`, `.start_exporter(control_url, auth)`; `warpy.enforce.gateway.GatewaySettings`, `create_gateway_app(settings) -> FastAPI`; `warpy.enforce.data.ReadDecider` and `build_select(dataset, restrictions) -> (sql, params)`; `warpy.enforce.auth.boundary_assertion(boundary_id, key_pem) -> str` |
-| ranger | `warpy.ranger.compiler.load_governance(path) -> dict`, `compile_bundle(gov, version=None) -> PolicyBundle`, `compile_ranger_policies(bundle) -> dict[str, list[dict]]`, `diff_bundles(old, new) -> list[str]`; `warpy.ranger.admin.RangerAdmin(url, username, password)` with `apply(bundle)`, `drift(bundle) -> list[str]` |
+| enforce | `warpy.enforce.replica.Replica(control_url, boundary_id, key_pem, lease_seconds=10.0)` with `.start()`, `.stop()`, `.sync_once()`, `.state: AuthorityState`, `.is_fresh() -> bool`, `.checkpoint() -> AuthorityCheckpoint`; `warpy.enforce.evidence_log.EvidenceLog(path)` with `.write(record) -> DecisionRecord`, `.add_outcome(outcome)`, `.start_exporter(control_url, auth)`; `warpy.enforce.gateway.GatewaySettings`, `create_gateway_app(settings) -> FastAPI`; `warpy.enforce.data.ReadDecider`; `warpy.enforce.auth.boundary_assertion(boundary_id, key_pem) -> str` |
+| ranger | `warpy.ranger.compiler.load_governance(path) -> dict`, `compile_bundle(gov, version=None) -> PolicyBundle`, `compile_ranger_policies(bundle) -> dict[str, list[dict]]`, `diff_bundles(old, new) -> list[str]`; `warpy.ranger.admin.RangerAdmin(url, username, password)` with `apply(bundle)`, `drift(bundle) -> list[str]`; `warpy.ranger.pdp.RangerPdpClient(url)` with `authorize(bundle, requests) -> list[AccessResult]` |
 | sdk | `warpy.sdk.GovernedRun` (`start(...)`, `start_mandate(...)`, `call_tool(tool, args, operation_id=None)`, `delegate(deployment_id, key_pem, scope=None) -> GovernedRun`, `finish()`); `warpy.sdk.ToolDenied` exception (`reason`, `operation_id`, `op_hash`); `warpy.sdk.langgraph` helpers |
 | reference | `warpy.reference.claims.{business, mcp_server, data_service}.create_app(...)`, `warpy.reference.claims.seed`, `warpy.stack.start_stack(base_dir, ports=None) -> Stack` (`.urls`, `.tokens`, `.stop()`, keys for seeded deployments) |
 | cli | `warpy.cli.main:app` (Typer) |

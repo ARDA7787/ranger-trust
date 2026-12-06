@@ -4,6 +4,7 @@ import time
 
 from warpy.core import events
 from warpy.core.bundle import AccessRequest, Policy, evaluate
+from warpy.core.bundle import PolicyBundle
 from warpy.core.canonical import digest
 from warpy.core.events import Event
 from warpy.core.evidence import DecisionRecord, seal, verify_chain, GENESIS_HASH
@@ -95,6 +96,23 @@ def test_cross_tenant_deployment_is_rejected():
         event(50, events.DEPLOYMENT_UPDATED, {"deployment_id": "dep-a", "tenant": "globex", "agent_id": "a", "version_id": "a@1"})
     )
     assert "deployment dep-a is not active" in state.chain_problems("g1")
+
+
+def test_policy_pause_removes_only_the_tenants_active_bundle():
+    state = seeded_state()
+    state.bundles = {
+        "acme": PolicyBundle(tenant="acme", version="v1"),
+        "globex": PolicyBundle(tenant="globex", version="v2"),
+    }
+    state.apply(event(50, events.POLICY_PAUSED, {"tenant": "acme", "version": "v1"}))
+    assert set(state.bundles) == {"globex"}
+    assert state.chain_problems("g2") == []
+
+
+def test_cyclic_grant_chain_is_rejected():
+    state = seeded_state()
+    state.grants["g1"].parent_id = "g2"
+    assert state.chain_problems("g2") == ["grant chain contains a cycle at g2"]
 
 
 POLICIES = [

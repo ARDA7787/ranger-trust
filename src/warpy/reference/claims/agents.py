@@ -20,6 +20,7 @@ Each function takes a ready GovernedRun, so tests and the demo decide how the
 run was started.
 """
 
+from collections.abc import Callable
 from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -82,10 +83,15 @@ def summarize(claim: dict, documents: list[dict]) -> str:
 class ClaimsAssistant:
     """The shared claims assistant. ``children`` collects the specialist runs it delegated to."""
 
-    def __init__(self, run: GovernedRun, specialist_key_pem: str, specialist_deployment: str = SPECIALIST_DEPLOYMENT):
+    def __init__(self, run: GovernedRun, specialist_key_pem: str, specialist_deployment: str = SPECIALIST_DEPLOYMENT,
+                 after_delegate: Callable[[GovernedRun], None] | None = None):
+        """``after_delegate(child)`` runs right after the child grant is issued, before the
+        child calls any tool. The demo uses it to wait until the boundaries have seen
+        the new grant (they learn about it through the change stream, a few ms later)."""
         self.run = run
         self.specialist_key_pem = specialist_key_pem
         self.specialist_deployment = specialist_deployment
+        self.after_delegate = after_delegate
         self.children: list[GovernedRun] = []
 
     def graph(self, checkpointer=None, pause_before_send: bool = False):
@@ -98,6 +104,8 @@ class ClaimsAssistant:
         def delegate_documents(state: ReviewState) -> ReviewState:
             child = self.run.delegate(self.specialist_deployment, self.specialist_key_pem, specialist_scope(state["case_id"]))
             self.children.append(child)
+            if self.after_delegate is not None:
+                self.after_delegate(child)
             result = build_doc_specialist(child).invoke({"case_id": state["case_id"]})
             return {"documents": result["documents"]}
 

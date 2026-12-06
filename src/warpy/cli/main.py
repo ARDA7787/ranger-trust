@@ -12,7 +12,9 @@ import typer
 from warpy.cli import evidence_commands as evidence
 from warpy.cli import grant_commands as grants
 from warpy.cli import migration_commands as migration
+from warpy.cli import policy_commands as policy
 from warpy.cli import registry_commands as registry
+from warpy.cli import stack_commands as stack
 from warpy.cli.client import DEFAULT_CONTROL_URL, DEFAULT_TENANT, CliSettings
 
 app = typer.Typer(
@@ -46,6 +48,27 @@ def group(name: str, help_text: str) -> typer.Typer:
     sub = typer.Typer(help=help_text, no_args_is_help=True)
     app.add_typer(sub, name=name)
     return sub
+
+
+# Wrapper commands forward unknown arguments (e.g. `-k revoke`) to pytest / bench.
+PASS_THROUGH = {"allow_extra_args": True, "ignore_unknown_options": True}
+
+# ----- local stack -----
+app.command("up")(stack.up)
+app.command("demo")(stack.demo)
+test_group = group("test", "Run test suites.")
+test_group.command("acceptance", context_settings=PASS_THROUGH)(stack.acceptance)
+app.command("bench", context_settings=PASS_THROUGH)(stack.bench)
+
+# ----- policy as code -----
+app.command("plan")(policy.plan)
+app.command("apply")(policy.apply)
+app.command("approve")(policy.approve)
+app.command("bundles")(policy.bundles)
+app.command("rollback")(policy.rollback)
+ranger_group = group("ranger", "Publish the active bundle to Apache Ranger and check drift.")
+ranger_group.command("sync")(policy.ranger_sync)
+ranger_group.command("drift")(policy.ranger_drift)
 
 
 # ----- grants and incident response -----

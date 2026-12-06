@@ -7,6 +7,7 @@ and call the API through ``harness.client`` (FastAPI TestClient).
 """
 
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -76,7 +77,7 @@ def acme_bundle(version: str = "v1", claim_review_version: int = 3, quality: boo
             purpose="quality-sampling",
             deployment="dep-nightly-report",
             scope=Scope(tools=["claims/get_claim"], resources=["case:*"], recipients=["agent", "quality-report"]),
-            review_date="2027-03-01",
+            review_date=(datetime.now(UTC).date() + timedelta(days=30)).isoformat(),
         )
     policies = [
         Policy(
@@ -196,7 +197,7 @@ class Harness:
         self.post(f"/v1/policy-bundles/{tenant}/pause", role="approver")
         return self.post(
             f"/v1/policy-bundles/{tenant}/{version}/activate",
-            {"ranger_policy_versions": {"agent-tools": 1, "agent-data": 1, "trino": 1}},
+            {"ranger_policy_versions": {"11": 1, "12": 1, "13": 1}},
             role="approver",
         )
 

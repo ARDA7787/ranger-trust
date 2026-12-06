@@ -202,6 +202,22 @@ def test_suspended_mandate_is_rejected(control):
     assert_oauth_error(control.mandate_grant(), "invalid_grant", "suspended")
 
 
+def test_past_mandate_review_date_rejects_new_grants(control) -> None:
+    bundle = acme_bundle(version="v2")
+    bundle["mandates"]["mdt-nightly-quality"]["review_date"] = "2020-01-01"
+    control.activate(bundle)
+
+    assert_oauth_error(control.mandate_grant(), "invalid_grant", "past its review date")
+
+
+def test_disabling_mandate_sponsor_revokes_grants(control) -> None:
+    grant = control.mandate_grant().json()
+    control.post("/v1/principals", {"id": "sam", "tenant": "acme", "status": "disabled"})
+
+    assert control.get(f"/v1/grants/{grant['grant_id']}")["status"] == "revoked"
+    assert_oauth_error(control.mandate_grant(), "invalid_grant", "suspended")
+
+
 # --- 3c rejections -----------------------------------------------------------------
 
 

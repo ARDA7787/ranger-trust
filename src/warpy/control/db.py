@@ -174,7 +174,7 @@ class Approval(Base):
 
 
 class OutboxEvent(Base):
-    """The ordered change stream. ``seq`` order equals commit order (see store.WRITE_LOCK)."""
+    """The ordered change stream. Store.write serializes allocation through commit."""
 
     __tablename__ = "outbox_events"
     seq: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

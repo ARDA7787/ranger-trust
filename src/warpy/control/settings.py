@@ -8,7 +8,7 @@ generated in memory disappears with the process.
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
-from pydantic import BaseModel
+from pydantic import AnyHttpUrl, BaseModel, SecretStr
 
 from warpy.core.tokens import generate_private_key_pem
 
@@ -48,6 +48,8 @@ class ControlSettings(BaseModel):
     ``evidence_key_pem``: Ed25519 key that signs evidence checkpoints (generated if None).
     ``operator_tokens``: operator bearer token -> {"name", "role"}.
     ``heartbeat_seconds``: how often the SSE stream sends a heartbeat.
+    ``ranger_pdp_url``: Ranger PDP base URL. Delegation is denied without Ranger.
+    ``ranger_pdp_bearer_token``: optional credential for the configured PDP.
     """
 
     database_url: str = "sqlite:///.warpy/control.db"
@@ -56,6 +58,8 @@ class ControlSettings(BaseModel):
     evidence_key_pem: str | None = None
     operator_tokens: dict[str, dict[str, str]] = {}
     heartbeat_seconds: float = 1.0
+    ranger_pdp_url: AnyHttpUrl | None = None
+    ranger_pdp_bearer_token: SecretStr | None = None
 
     def model_post_init(self, context: object) -> None:
         # Generate missing keys once, so every part of the app sees the same key.

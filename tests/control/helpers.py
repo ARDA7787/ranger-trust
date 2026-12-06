@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from warpy.control.app import create_app
 from warpy.control.settings import ControlSettings, dev_operator_tokens
 from warpy.core import ids
-from warpy.core.bundle import GrantDefaults, MandateDef, Policy, PolicyBundle, PurposeDef
+from warpy.core.bundle import AccessRequest, AccessResult, GrantDefaults, MandateDef, Policy, PolicyBundle, PurposeDef
 from warpy.core.claims import ActorAssertion, BoundaryAssertion, TaskAssertion
 from warpy.core.scope import Scope
 from warpy.core.tokens import (
@@ -100,6 +100,24 @@ def acme_bundle(version: str = "v1", claim_review_version: int = 3, quality: boo
     return bundle.model_dump(mode="json")
 
 
+class RangerResponses:
+    """Fixed Ranger responses for the seeded delegation endpoints."""
+
+    decisions = {
+        ("dep-claims-assistant", "dep-doc-specialist"),
+        ("dep-claims-assistant", "dep-reader"),
+        ("dep-doc-specialist", "dep-reader"),
+    }
+
+    def authorize(self, bundle: PolicyBundle, requests: list[AccessRequest]) -> list[AccessResult]:
+        assert len(requests) == 1
+        request = requests[0]
+        assert request.service == "agent-tools" and request.access == "delegate"
+        assert request.resource == {"tenant": bundle.tenant, "server": "*", "tool": "*"}
+        allowed = (request.user, request.context["target_deployment"]) in self.decisions
+        return [AccessResult(allowed=allowed, reason="fixture result")]
+
+
 class Harness:
     """A seeded warpy-control on a tmp_path SQLite database."""
 
@@ -109,7 +127,7 @@ class Harness:
             operator_tokens=dev_operator_tokens(),
             heartbeat_seconds=heartbeat_seconds,
         )
-        self.app = create_app(self.settings)
+        self.app = create_app(self.settings, ranger_client=RangerResponses())
         self.client = TestClient(self.app)
         self.keys: dict[str, str] = {}
 

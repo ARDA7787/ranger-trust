@@ -86,8 +86,10 @@ def single_key_jwks(token: str, jwk: dict) -> dict:
     return make_jwks({**jwk, "kid": kid})
 
 
-def verify_assertion(session: Session, token: str, jwks: dict, typ: str, issuer: str) -> dict:
-    """Verify an assertion sent to control: signature, typ, aud, exp, lifetime, unused jti."""
+def verify_assertion(
+    session: Session, token: str, jwks: dict, typ: str, issuer: str, *, consume: bool = True
+) -> dict:
+    """Verify a control assertion, reserving its ID only in a write transaction."""
     try:
         claims = verify_jwt(token, jwks, typ=typ, audience=CONTROL_AUDIENCE, issuer=issuer)
     except TokenError as exc:
@@ -96,7 +98,10 @@ def verify_assertion(session: Session, token: str, jwks: dict, typ: str, issuer:
         raise AuthError(f"assertion lives longer than {MAX_ASSERTION_LIFETIME} s")
     if not claims.get("jti"):
         raise AuthError("assertion has no jti")
-    consume_jti(session, issuer, claims["jti"], claims["exp"])
+    if consume:
+        consume_jti(session, issuer, claims["jti"], claims["exp"])
+    elif session.get(db.UsedJti, f"{issuer}|{claims['jti']}") is not None:
+        raise AuthError(f"assertion {claims['jti']} was already used (replay)")
     return claims
 
 
@@ -111,7 +116,7 @@ def claimed_issuer(token: str) -> str:
     return issuer
 
 
-def verify_actor(session: Session, token: str) -> tuple[ActorAssertion, db.Deployment]:
+def verify_actor(session: Session, token: str, *, consume: bool = True) -> tuple[ActorAssertion, db.Deployment]:
     """Verify a deployment's ActorAssertion. Returns the claims and the deployment row.
 
     Does not check the deployment status: callers decide whether a suspended
@@ -120,7 +125,9 @@ def verify_actor(session: Session, token: str) -> tuple[ActorAssertion, db.Deplo
     deployment = session.get(db.Deployment, claimed_issuer(token))
     if deployment is None:
         raise AuthError("unknown deployment")
-    claims = verify_assertion(session, token, single_key_jwks(token, deployment.jwk), TYP_ACTOR, deployment.id)
+    claims = verify_assertion(
+        session, token, single_key_jwks(token, deployment.jwk), TYP_ACTOR, deployment.id, consume=consume
+    )
     try:
         actor = ActorAssertion.model_validate(claims)
     except ValidationError as exc:

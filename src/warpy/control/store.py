@@ -3,9 +3,9 @@
 Why a process-wide write lock: the outbox ``seq`` is assigned when a row is
 inserted, but readers see it only after commit. If two transactions interleave,
 seq 8 can commit before seq 7, and a stream reader that already sent 8 would
-skip 7 forever (a known outbox pitfall). Holding ONE lock around every write
-transaction makes seq order equal commit order. It also keeps SQLite from
-returning "database is locked" under concurrent writers.
+skip 7 forever. SQLite serializes writes in the process. PostgreSQL also takes
+one database transaction lock across control processes, so write order agrees
+with commit order.
 
 After every write commits, ``Store`` bumps a counter and wakes the stream readers
 waiting on its Condition, so SSE clients see changes immediately.
@@ -16,13 +16,15 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from fastapi import Request
+from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
 from warpy.control.db import make_engine
 from warpy.control.settings import ControlSettings
 
-# ONE lock for the whole process: every write transaction runs while holding it.
 WRITE_LOCK = threading.Lock()
+# All control processes connected to the same PostgreSQL database share this lock.
+POSTGRES_WRITE_LOCK = 0x7761727079
 
 
 class Store:
@@ -46,11 +48,15 @@ class Store:
     def write(self) -> Iterator[Session]:
         """One write transaction: commit on success, roll back on any exception.
 
-        Runs under WRITE_LOCK, so outbox seq order equals commit order.
+        Writers serialize before allocating outbox sequence numbers.
         """
         with WRITE_LOCK:
             with self._sessions() as session:
                 with session.begin():
+                    if self.engine.dialect.name == "postgresql":
+                        session.execute(
+                            text("SELECT pg_advisory_xact_lock(:key)"), {"key": POSTGRES_WRITE_LOCK}
+                        )
                     yield session
         self._notify()
 

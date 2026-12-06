@@ -117,7 +117,7 @@ class MandateDef(_Model):
 class GrantDefaults(_Model):
     """Lifetimes and delegation caps applied when warpy-control issues grants."""
 
-    ttl_seconds: int = 3600  # root grant lifetime (capped by the task assertion's exp)
+    ttl_seconds: int = 3600  # root grant lifetime from issuance (the task assertion only lives long enough to be exchanged)
     mandate_ttl_seconds: int = 900  # lifetime of a grant issued under a mandate
     max_depth: int = 2  # delegation levels allowed below a root grant
     max_children: int = 4  # active direct children per grant

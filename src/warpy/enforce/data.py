@@ -203,6 +203,7 @@ class ReadDecider:
             workflow_id=chain[-1].grant_id if chain else None,
             verdict=decision.verdict,
             reason=decision.reason,
+            detail=decision.detail,
             restrictions=decision.restrictions,
             grant_id=op.grant_id if op else None,
             grant_chain=[g.grant_id for g in chain],

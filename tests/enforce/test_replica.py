@@ -57,6 +57,20 @@ def test_send_ack_reports_seq_versions_and_lease():
     assert "clock_offset_ms" in ack
 
 
+def test_ensure_known_catches_up_on_a_just_issued_grant_but_never_refreshes_a_stale_replica():
+    control, key = make_control()
+    replica = Replica("http://testserver", BOUNDARY, key, client=TestClient(control.app()))
+    replica.ensure_known("g-maya")  # never synced = stale: the shortcut must not sync
+    assert replica.state.seq == 0 and not replica.is_fresh()
+
+    replica.sync_once()
+    new_grant = replica.state.grants["g-maya"].model_copy(update={"grant_id": "g-new"}).model_dump(mode="json")
+    control.add(events.GRANT_ISSUED, new_grant)
+    assert "g-new" not in replica.state.grants
+    replica.ensure_known("g-new")
+    assert "g-new" in replica.state.grants
+
+
 def test_older_snapshot_is_ignored():
     control, key = make_control()
     replica = Replica("http://testserver", BOUNDARY, key, client=TestClient(control.app()))

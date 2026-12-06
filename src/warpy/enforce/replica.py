@@ -175,6 +175,27 @@ class Replica:
                 self.on_heartbeat(Heartbeat(head_seq=int(body["head_seq"]), time=float(body.get("time", time.time()))))
                 return applied
 
+    def ensure_known(self, grant_id: str) -> None:
+        """Catch up once if ``grant_id`` is not in the replica yet.
+
+        A run usually calls the gateway milliseconds after control issued its
+        grant, sometimes before the stream delivered ``grant.issued``. Pulling
+        ``/v1/changes`` once closes that race. It can only ADD knowledge: a grant
+        that is still unknown afterwards is denied as before (fail closed), and
+        any error here is ignored for the same reason. A stale replica is left
+        alone: freshness only comes from the stream's heartbeats, never from this
+        shortcut.
+        """
+        if not self.is_fresh():
+            return
+        with self.locked() as state:
+            if grant_id in state.grants:
+                return
+        try:
+            self.sync_once()
+        except Exception:  # noqa: BLE001 - best effort; the decision fails closed anyway
+            pass
+
     def apply_events(self, batch: list[Event]) -> int:
         """Apply events in order; notify revocation listeners outside the lock."""
         revoked: list[str] = []

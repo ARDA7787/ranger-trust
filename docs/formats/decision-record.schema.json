@@ -1,0 +1,308 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ARDA7787/ranger-trust/docs/formats/decision-record.schema.json",
+  "$defs": {
+    "AuthorityCheckpoint": {
+      "description": "What the boundary knew when it decided: replica position and lease.",
+      "properties": {
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "lease_until": {
+          "title": "Lease Until",
+          "type": "number"
+        },
+        "fresh": {
+          "title": "Fresh",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "seq",
+        "lease_until",
+        "fresh"
+      ],
+      "title": "AuthorityCheckpoint",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "record_id": {
+      "title": "Record Id",
+      "type": "string"
+    },
+    "tenant": {
+      "title": "Tenant",
+      "type": "string"
+    },
+    "boundary": {
+      "enum": [
+        "gateway",
+        "data"
+      ],
+      "title": "Boundary",
+      "type": "string"
+    },
+    "boundary_id": {
+      "title": "Boundary Id",
+      "type": "string"
+    },
+    "operation_id": {
+      "title": "Operation Id",
+      "type": "string"
+    },
+    "parent_operation_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Parent Operation Id"
+    },
+    "workflow_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Workflow Id"
+    },
+    "verdict": {
+      "enum": [
+        "allow",
+        "deny"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    },
+    "enforced": {
+      "default": true,
+      "title": "Enforced",
+      "type": "boolean"
+    },
+    "reason": {
+      "title": "Reason",
+      "type": "string"
+    },
+    "restrictions": {
+      "additionalProperties": true,
+      "default": {},
+      "title": "Restrictions",
+      "type": "object"
+    },
+    "grant_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Grant Id"
+    },
+    "grant_chain": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Grant Chain",
+      "type": "array"
+    },
+    "subject": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Subject"
+    },
+    "deployment_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Deployment Id"
+    },
+    "run_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Run Id"
+    },
+    "mandate_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Mandate Id"
+    },
+    "purpose": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Purpose"
+    },
+    "purpose_version": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Purpose Version"
+    },
+    "action": {
+      "title": "Action",
+      "type": "string"
+    },
+    "resource": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Resource"
+    },
+    "recipient": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Recipient"
+    },
+    "request_digest": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Request Digest"
+    },
+    "policy_version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Policy Version"
+    },
+    "policy_ids": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Policy Ids",
+      "type": "array"
+    },
+    "authority": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AuthorityCheckpoint"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "coverage": {
+      "default": "enforced",
+      "enum": [
+        "enforced",
+        "observable",
+        "unknown"
+      ],
+      "title": "Coverage",
+      "type": "string"
+    },
+    "decided_at": {
+      "title": "Decided At",
+      "type": "number"
+    },
+    "latency_ms": {
+      "default": 0.0,
+      "title": "Latency Ms",
+      "type": "number"
+    },
+    "prev_hash": {
+      "default": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "title": "Prev Hash",
+      "type": "string"
+    },
+    "hash": {
+      "default": "",
+      "title": "Hash",
+      "type": "string"
+    }
+  },
+  "required": [
+    "record_id",
+    "tenant",
+    "boundary",
+    "boundary_id",
+    "operation_id",
+    "verdict",
+    "reason",
+    "action",
+    "decided_at"
+  ],
+  "title": "DecisionRecord",
+  "type": "object"
+}

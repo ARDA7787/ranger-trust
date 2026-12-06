@@ -1,0 +1,101 @@
+{
+  "name": "agent-tools",
+  "label": "Warpy agent tools",
+  "description": "Standing policy for AI agent tool calls (invoke) and delegation between deployments (delegate). Compiled from governance.yaml by warpy.",
+  "implClass": "",
+  "options": {
+    "enableDenyAndExceptionsInPolicies": "true"
+  },
+  "configs": [],
+  "resources": [
+    {
+      "itemId": 1,
+      "name": "tenant",
+      "type": "string",
+      "level": 10,
+      "parent": "",
+      "mandatory": true,
+      "lookupSupported": false,
+      "recursiveSupported": false,
+      "excludesSupported": true,
+      "matcher": "org.apache.ranger.plugin.resourcematcher.RangerDefaultResourceMatcher",
+      "matcherOptions": {"wildCard": "true", "ignoreCase": "false"},
+      "validationRegEx": "",
+      "label": "Tenant",
+      "description": "warpy tenant ID, e.g. acme"
+    },
+    {
+      "itemId": 2,
+      "name": "server",
+      "type": "string",
+      "level": 20,
+      "parent": "tenant",
+      "mandatory": true,
+      "lookupSupported": false,
+      "recursiveSupported": false,
+      "excludesSupported": true,
+      "matcher": "org.apache.ranger.plugin.resourcematcher.RangerDefaultResourceMatcher",
+      "matcherOptions": {"wildCard": "true", "ignoreCase": "false"},
+      "validationRegEx": "",
+      "label": "MCP server",
+      "description": "MCP server behind the gateway, e.g. claims"
+    },
+    {
+      "itemId": 3,
+      "name": "tool",
+      "type": "string",
+      "level": 30,
+      "parent": "server",
+      "mandatory": true,
+      "isValidLeaf": true,
+      "lookupSupported": false,
+      "recursiveSupported": false,
+      "excludesSupported": true,
+      "matcher": "org.apache.ranger.plugin.resourcematcher.RangerDefaultResourceMatcher",
+      "matcherOptions": {"wildCard": "true", "ignoreCase": "false"},
+      "validationRegEx": "",
+      "label": "Tool",
+      "description": "Tool name on the server, e.g. get_claim"
+    }
+  ],
+  "accessTypes": [
+    {"itemId": 1, "name": "invoke", "label": "invoke"},
+    {"itemId": 2, "name": "delegate", "label": "delegate"}
+  ],
+  "policyConditions": [
+    {
+      "itemId": 1,
+      "name": "purposes",
+      "evaluator": "org.apache.ranger.plugin.conditionevaluator.RangerSimpleMatcher",
+      "evaluatorOptions": {"CONTEXT_NAME": "purpose"},
+      "label": "Purposes",
+      "description": "Purpose the grant was issued for (request context key 'purpose')"
+    },
+    {
+      "itemId": 2,
+      "name": "deployments",
+      "evaluator": "org.apache.ranger.plugin.conditionevaluator.RangerSimpleMatcher",
+      "evaluatorOptions": {"CONTEXT_NAME": "deployment"},
+      "label": "Deployments",
+      "description": "Agent deployment making the call (request context key 'deployment')"
+    },
+    {
+      "itemId": 3,
+      "name": "recipients",
+      "evaluator": "org.apache.ranger.plugin.conditionevaluator.RangerSimpleMatcher",
+      "evaluatorOptions": {"CONTEXT_NAME": "recipient"},
+      "label": "Recipients",
+      "description": "Destination of the tool result (request context key 'recipient')"
+    },
+    {
+      "itemId": 4,
+      "name": "target_deployment",
+      "evaluator": "org.apache.ranger.plugin.conditionevaluator.RangerSimpleMatcher",
+      "evaluatorOptions": {"CONTEXT_NAME": "target_deployment"},
+      "label": "Target deployment",
+      "description": "Deployment receiving a delegated grant (request context key 'target_deployment')"
+    }
+  ],
+  "contextEnrichers": [],
+  "enums": []
+}

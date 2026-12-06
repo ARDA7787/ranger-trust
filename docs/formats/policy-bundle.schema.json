@@ -548,6 +548,14 @@
       "default": {},
       "title": "Mandates",
       "type": "object"
+    },
+    "ranger_policy_versions": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "default": {},
+      "title": "Ranger Policy Versions",
+      "type": "object"
     }
   },
   "required": [

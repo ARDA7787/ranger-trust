@@ -132,6 +132,11 @@
           "title": "Reason",
           "type": "string"
         },
+        "detail": {
+          "default": "",
+          "title": "Detail",
+          "type": "string"
+        },
         "restrictions": {
           "additionalProperties": true,
           "default": {},

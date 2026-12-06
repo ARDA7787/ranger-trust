@@ -11,6 +11,8 @@ import typer
 
 from warpy.cli import evidence_commands as evidence
 from warpy.cli import grant_commands as grants
+from warpy.cli import migration_commands as migration
+from warpy.cli import registry_commands as registry
 from warpy.cli.client import DEFAULT_CONTROL_URL, DEFAULT_TENANT, CliSettings
 
 app = typer.Typer(
@@ -76,6 +78,20 @@ app.command("export")(evidence.export)
 evidence_group = group("evidence", "Verify and checkpoint the evidence store.")
 evidence_group.command("verify")(evidence.verify)
 evidence_group.command("checkpoint")(evidence.checkpoint)
+
+# ----- registry and coverage -----
+app.command("deployments")(registry.deployments)
+app.command("boundaries")(registry.boundaries)
+app.command("sightings")(registry.sightings)
+routes_group = group("routes", "Route inventory and coverage (enforced / observable / unknown).")
+routes_group.command("map")(registry.routes_map)
+routes_group.command("add")(registry.routes_add)
+
+# ----- migration -----
+observe_group = group("observe", "Observe mode: what enforcement would do.")
+observe_group.command("report")(migration.observe_report)
+cutover_group = group("cutover", "Retire the shared credential.")
+cutover_group.command("verify")(migration.cutover_verify)
 
 
 if __name__ == "__main__":

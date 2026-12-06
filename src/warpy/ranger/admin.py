@@ -1,0 +1,260 @@
+"""Publish a PolicyBundle to Apache Ranger Admin and detect drift.
+
+``warpy apply`` uses this after a bundle is approved. It talks to Ranger Admin's
+public REST API v2 with httpx:
+
+    /service/public/v2/api/servicedef   register agent-tools / agent-data (deploy/ranger/*.json)
+    /service/public/v2/api/service      create the service instances of those types
+    /service/public/v2/api/policy       create, update and delete policies
+    /service/xusers/...                 create the users and groups policies name (Ranger requires them)
+
+warpy only touches policies it owns: those labelled "warpy" and
+"warpy-tenant-<tenant>". Policies are matched by name (names come from the
+bundle's stable policy IDs), so re-applying the same bundle is a no-op apart
+from the version label.
+
+Apply order: update existing policies, then delete stale ones, then create new
+ones. Deleting before creating avoids Ranger's "another policy already exists for
+matching resource" error when rules are regrouped. The cost is a short window in
+which a renamed DENY policy is absent; Ranger plugins poll anyway, so a policy
+change is never instant, and warpy's own grants stay the fast revocation path.
+"""
+
+import json
+import secrets
+from pathlib import Path
+
+import httpx
+
+from warpy.core.bundle import DATA_SERVICE, TOOLS_SERVICE, PolicyBundle
+from warpy.ranger.ranger_json import WARPY_LABEL, compile_ranger_policies, tenant_label, version_label
+
+API = "/service/public/v2/api"
+SERVICEDEF_DIR = Path(__file__).parents[3] / "deploy" / "ranger"
+
+
+class RangerAdminError(RuntimeError):
+    """Ranger Admin answered with an error, or could not be reached."""
+
+
+def _load_servicedefs() -> list[dict]:
+    return [json.loads((SERVICEDEF_DIR / f"{name}-servicedef.json").read_text()) for name in (TOOLS_SERVICE, DATA_SERVICE)]
+
+
+def _normalize(policy: dict) -> dict:
+    """The parts of a policy warpy sets, in a form that ignores Ranger's added defaults and IDs."""
+
+    def item(raw: dict) -> dict:
+        return {
+            "users": raw.get("users") or [],
+            "groups": raw.get("groups") or [],
+            "roles": raw.get("roles") or [],
+            "accesses": [(a["type"], a.get("isAllowed", True)) for a in raw.get("accesses") or []],
+            "conditions": [(c["type"], c.get("values") or []) for c in raw.get("conditions") or []],
+            "mask": (raw.get("dataMaskInfo") or {}).get("dataMaskType"),
+            "filter": (raw.get("rowFilterInfo") or {}).get("filterExpr"),
+        }
+
+    return {
+        "isEnabled": policy.get("isEnabled", True),
+        "policyType": policy.get("policyType", 0),
+        "resources": {
+            key: (value.get("values") or [], bool(value.get("isExcludes")), bool(value.get("isRecursive")))
+            for key, value in (policy.get("resources") or {}).items()
+        },
+        **{
+            kind: [item(i) for i in policy.get(kind) or []]
+            for kind in ("policyItems", "denyPolicyItems", "dataMaskPolicyItems", "rowFilterPolicyItems")
+        },
+    }
+
+
+class RangerAdmin:
+    """Client for one Ranger Admin. ``trino_service`` names the Trino service to manage (None = leave Trino alone)."""
+
+    def __init__(self, url: str, username: str, password: str, trino_service: str | None = None, timeout: float = 30.0):
+        self.trino_service = trino_service
+        self._http = httpx.Client(base_url=url.rstrip("/"), auth=(username, password), timeout=timeout)
+
+    def close(self) -> None:
+        self._http.close()
+
+    # --- HTTP ------------------------------------------------------------------
+
+    def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
+        try:
+            response = self._http.request(method, API + path, headers={"Accept": "application/json"}, **kwargs)
+        except httpx.HTTPError as error:
+            raise RangerAdminError(f"{method} {path}: Ranger Admin unreachable: {error}") from error
+        if response.status_code >= 400 and response.status_code != 404:
+            raise RangerAdminError(f"{method} {path}: HTTP {response.status_code}: {response.text[:500]}")
+        return response
+
+    def _get_or_none(self, path: str) -> dict | None:
+        response = self._request("GET", path)
+        return None if response.status_code == 404 else response.json()
+
+    def _must(self, method: str, path: str, **kwargs) -> httpx.Response:
+        response = self._request(method, path, **kwargs)
+        if response.status_code == 404:
+            raise RangerAdminError(f"{method} {path}: HTTP 404: {response.text[:500]}")
+        return response
+
+    def _xusers(self, method: str, path: str, **kwargs) -> httpx.Response:
+        """Ranger's user/group API lives outside the public v2 API, under /service/xusers."""
+        try:
+            response = self._http.request(method, "/service/xusers" + path, headers={"Accept": "application/json"}, **kwargs)
+        except httpx.HTTPError as error:
+            raise RangerAdminError(f"{method} xusers{path}: Ranger Admin unreachable: {error}") from error
+        # A missing user or group is "400 DATA_NOT_FOUND" in Ranger 2.9, not 404.
+        missing = response.status_code == 404 or (response.status_code == 400 and "DATA_NOT_FOUND" in response.text)
+        if response.status_code >= 400 and not (method == "GET" and missing):
+            raise RangerAdminError(f"{method} xusers{path}: HTTP {response.status_code}: {response.text[:500]}")
+        return response
+
+    # --- service definitions and services ---------------------------------------
+
+    def ensure_service_defs(self) -> list[str]:
+        """Register the warpy service definitions that are missing. Returns the names created."""
+        created = []
+        for servicedef in _load_servicedefs():
+            if self._get_or_none(f"/servicedef/name/{servicedef['name']}") is None:
+                self._must("POST", "/servicedef", json=servicedef)
+                created.append(servicedef["name"])
+        return created
+
+    def ensure_services(self) -> list[str]:
+        """Create the agent-tools and agent-data (and Trino, if configured) services if missing. Returns names created.
+
+        One service instance per type serves every tenant: the tenant is the top
+        resource level, and policy names and labels carry the tenant.
+        """
+        wanted = [{"name": name, "type": name, "configs": {}} for name in (TOOLS_SERVICE, DATA_SERVICE)]
+        if self.trino_service:
+            # Ranger's built-in "trino" service type requires these connection configs.
+            trino_configs = {
+                "username": "trino",
+                "jdbc.driverClassName": "io.trino.jdbc.TrinoDriver",
+                "jdbc.url": "jdbc:trino://trino:8080",
+            }
+            wanted.append({"name": self.trino_service, "type": "trino", "configs": trino_configs})
+        created = []
+        for service in wanted:
+            if self._get_or_none(f"/service/name/{service['name']}") is None:
+                self._must("POST", "/service", json={**service, "description": "managed by warpy", "isEnabled": True})
+                created.append(service["name"])
+        return created
+
+    # --- principals --------------------------------------------------------------
+
+    def ensure_principals(self, bundle: PolicyBundle) -> list[str]:
+        """Create the users and groups the bundle's policies name. Returns "user:x" / "group:y" created.
+
+        Ranger refuses a policy that names an unknown user or group. warpy is
+        the source of persons, mandates and deployments (WARPY_PLAN §4), so it
+        registers them here as eligibility principals. Users get a random
+        password nobody keeps: they exist to be named in policies, not to log in.
+        """
+        users: set[str] = set()
+        groups: set[str] = set()
+        for policies in self._compiled(bundle).values():
+            for policy in policies:
+                for kind in ("policyItems", "denyPolicyItems", "dataMaskPolicyItems", "rowFilterPolicyItems"):
+                    for item in policy.get(kind) or []:
+                        users.update(u for u in item.get("users") or [] if u != "{USER}")
+                        groups.update(g for g in item.get("groups") or [] if g != "public")
+        created = []
+        for group in sorted(groups):
+            if self._xusers("GET", f"/groups/groupName/{group}").status_code >= 400:
+                self._xusers("POST", "/secure/groups", json={"name": group, "description": "managed by warpy"})
+                created.append(f"group:{group}")
+        for user in sorted(users):
+            if self._xusers("GET", f"/users/userName/{user}").status_code >= 400:
+                body = {
+                    "name": user,
+                    "firstName": user,
+                    "password": "Wp1-" + secrets.token_urlsafe(24),
+                    "userRoleList": ["ROLE_USER"],
+                    "groupNameList": [],
+                    "status": 1,
+                    "isVisible": 1,
+                    "description": "managed by warpy",
+                }
+                self._xusers("POST", "/secure/users", json=body)
+                created.append(f"user:{user}")
+        return created
+
+    # --- policies ----------------------------------------------------------------
+
+    def _services(self) -> list[str]:
+        return [TOOLS_SERVICE, DATA_SERVICE] + ([self.trino_service] if self.trino_service else [])
+
+    def _compiled(self, bundle: PolicyBundle) -> dict[str, list[dict]]:
+        compiled = compile_ranger_policies(bundle, trino_service=self.trino_service or "trino")
+        return {service: compiled[service] for service in self._services()}
+
+    def policies(self, service: str) -> list[dict]:
+        """All policies in a Ranger service."""
+        response = self._must("GET", f"/service/{service}/policy", params={"pageSize": 10000})
+        return response.json()
+
+    def _managed(self, service: str, tenant: str) -> dict[str, dict]:
+        """warpy's policies for one tenant in one service, by name."""
+        return {
+            p["name"]: p
+            for p in self.policies(service)
+            if WARPY_LABEL in (p.get("policyLabels") or []) and tenant_label(tenant) in (p.get("policyLabels") or [])
+        }
+
+    def apply(self, bundle: PolicyBundle) -> dict[str, list[str]]:
+        """Make Ranger hold exactly this bundle's policies for its tenant.
+
+        Returns {"created": [...], "updated": [...], "deleted": [...]} as "service/name".
+        """
+        self.ensure_service_defs()
+        self.ensure_services()
+        self.ensure_principals(bundle)
+        summary: dict[str, list[str]] = {"created": [], "updated": [], "deleted": []}
+        for service, wanted in self._compiled(bundle).items():
+            existing = {p["name"]: p for p in self.policies(service)}
+            managed = self._managed(service, bundle.tenant)
+            wanted_names = {p["name"] for p in wanted}
+            to_create = []
+            for policy in wanted:
+                current = existing.get(policy["name"])
+                if current is None:
+                    to_create.append(policy)
+                    continue
+                self._must("PUT", f"/policy/{current['id']}", json={**policy, "id": current["id"]})
+                summary["updated"].append(f"{service}/{policy['name']}")
+            for name, policy in managed.items():
+                if name not in wanted_names:
+                    self._must("DELETE", f"/policy/{policy['id']}")
+                    summary["deleted"].append(f"{service}/{name}")
+            for policy in to_create:
+                self._must("POST", "/policy", json=policy)
+                summary["created"].append(f"{service}/{policy['name']}")
+        return summary
+
+    def drift(self, bundle: PolicyBundle) -> list[str]:
+        """Differences between what Ranger holds and this bundle. Empty list = in sync."""
+        problems = []
+        for service, wanted in self._compiled(bundle).items():
+            live = self._managed(service, bundle.tenant)
+            for policy in wanted:
+                name = policy["name"]
+                current = live.get(name)
+                if current is None:
+                    problems.append(f"{service}/{name}: missing in Ranger")
+                    continue
+                if version_label(bundle.version) not in (current.get("policyLabels") or []):
+                    labels = [label for label in current.get("policyLabels") or [] if label.startswith("warpy-version-")]
+                    problems.append(f"{service}/{name}: labelled {labels}, expected {version_label(bundle.version)}")
+                expected, actual = _normalize(policy), _normalize(current)
+                for field in expected:
+                    if expected[field] != actual[field]:
+                        problems.append(f"{service}/{name}: {field} differs from the bundle")
+            for name in live:
+                if name not in {p["name"] for p in wanted}:
+                    problems.append(f"{service}/{name}: in Ranger but not in the bundle")
+        return problems

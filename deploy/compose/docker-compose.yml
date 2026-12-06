@@ -1,0 +1,141 @@
+# warpy Docker stack (optional: `warpy up` runs the reference stack without Docker).
+#
+# Profiles:
+#   tools-only   Postgres for warpy, Ranger Admin + its DB              (~3 GB RAM)
+#   full         tools-only + Trino with the Ranger plugin + Keycloak  (~6-8 GB RAM)
+#   pdp          Ranger PDP. No official image is published: build it first (deploy/README.md),
+#                then add `--profile pdp` to either profile above.
+#
+#   docker compose -f deploy/compose/docker-compose.yml --profile tools-only up -d
+#   docker compose -f deploy/compose/docker-compose.yml --profile full up -d
+#
+# Every password below is a well-known local-development default. Never reuse them.
+# Image versions are pinned; see deploy/README.md for how they were checked.
+
+name: warpy
+
+x-ranger-profiles: &ranger_profiles ["tools-only", "full"]
+
+services:
+  postgres:
+    image: postgres:17.2
+    profiles: *ranger_profiles
+    environment:
+      POSTGRES_USER: warpy
+      POSTGRES_PASSWORD: warpy-dev
+      POSTGRES_DB: warpy
+    ports:
+      - "5433:5432"
+    volumes:
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/10-warpy.sql:ro
+      - warpy-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U warpy -d warpy"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  # Ranger's own database. The image creates the rangeradmin user with password rangerR0cks!.
+  ranger-db:
+    image: apache/ranger-db:2.9.0
+    profiles: *ranger_profiles
+    hostname: ranger-db
+    environment:
+      # The published image reads these in its init script but does not set them.
+      POSTGRES_PASSWORD: rangerR0cks!
+      RANGER_DB_USER: rangeradmin
+      RANGER_DB_PASSWORD: rangerR0cks!
+    volumes:
+      - ranger-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "su -c 'pg_isready -q' postgres"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+
+  # Ranger Admin (policy store + REST API + UI on :6080, login admin / rangerR0cks!).
+  # First start runs setup.sh against ranger-db, which takes a few minutes.
+  ranger:
+    image: apache/ranger:2.9.0
+    profiles: *ranger_profiles
+    hostname: ranger
+    depends_on:
+      ranger-db:
+        condition: service_healthy
+    environment:
+      KERBEROS_ENABLED: "false"
+      # The image's start script appends these to install.properties on first start.
+      # RANGER_DB_PASSWORD is also the Ranger "admin" UI/API password.
+      POSTGRES_PASSWORD: rangerR0cks!
+      RANGER_DB_USER: rangeradmin
+      RANGER_DB_PASSWORD: rangerR0cks!
+    volumes:
+      # Template the start script copies into place (read-only: setup.sh edits the copy, not this file).
+      - ./ranger/install.properties:/home/ranger/scripts/ranger-admin-install.properties:ro
+      # Upstream's start script creates demo services (dev_hdfs, dev_hive, ...); warpy does not want them.
+      - ./ranger/create-ranger-services.py:/home/ranger/scripts/create-ranger-services.py:ro
+    ports:
+      - "6080:6080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf -u admin:rangerR0cks! http://localhost:6080/service/public/v2/api/servicedef/name/trino >/dev/null"]
+      interval: 15s
+      timeout: 10s
+      retries: 40
+      start_period: 120s
+
+  # Ranger 2.9 PDP (authorizeMulti). Image built locally, see deploy/README.md.
+  ranger-pdp:
+    image: warpy/ranger-pdp:2.9.0
+    profiles: ["pdp"]
+    hostname: ranger-pdp
+    depends_on:
+      ranger:
+        condition: service_healthy
+    environment:
+      KERBEROS_ENABLED: "false"
+    volumes:
+      - ./ranger/ranger-pdp-site.xml:/opt/ranger/pdp/conf/ranger-pdp-site.xml:ro
+    ports:
+      - "6500:6500"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:6500/health/ready >/dev/null"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 30s
+
+  # Trino with its built-in Ranger access control (candidate data path, ADR 006).
+  trino:
+    image: trinodb/trino:476
+    profiles: ["full"]
+    hostname: trino
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ranger:
+        condition: service_healthy
+    volumes:
+      - ./trino/access-control.properties:/etc/trino/access-control.properties:ro
+      - ./trino/ranger-trino-security.xml:/etc/trino/ranger-trino-security.xml:ro
+      - ./trino/ranger-trino-audit.xml:/etc/trino/ranger-trino-audit.xml:ro
+      - ./trino/catalog/claims.properties:/etc/trino/catalog/claims.properties:ro
+      - ./trino/catalog/warpy.properties:/etc/trino/catalog/warpy.properties:ro
+    ports:
+      - "8090:8080"
+
+  # Keycloak authenticates humans only (warpy issues grants itself). Realm "acme": maya, dev, sam.
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4.0
+    profiles: ["full"]
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin-dev
+    volumes:
+      - ./keycloak/acme-realm.json:/opt/keycloak/data/import/acme-realm.json:ro
+    ports:
+      - "8180:8080"
+
+volumes:
+  warpy-postgres:
+  ranger-db:

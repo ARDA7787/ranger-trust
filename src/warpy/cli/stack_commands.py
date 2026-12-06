@@ -19,19 +19,30 @@ import typer
 
 from warpy.cli.output import fail, print_table
 
-PORTS_HELP = "'default' (the CONTRACTS §1 ports) or overrides like 'control=9700,gateway=9701'."
+PORTS_HELP = (
+    "'default' (the CONTRACTS §1 ports 8700-8704), 'free' (any free ports), "
+    "or overrides of the defaults like 'control=9700,gateway=9701' (names: control, gateway, mcp, data, business)."
+)
+
+# The CONTRACTS §1 ports, same as warpy.stack.DEFAULT_PORTS (kept here so --help needs no stack import).
+STANDARD_PORTS = {"control": 8700, "gateway": 8701, "mcp": 8702, "data": 8703, "business": 8704}
 
 
 def parse_ports(text: str) -> dict[str, int] | None:
-    """'default' -> None (stack picks the standard ports); 'name=port,...' -> {name: port}."""
-    if text.strip() in ("", "default"):
+    """'free' -> None (the stack picks free ports); 'default' -> the standard ports;
+    'name=port,...' -> the standard ports with those overridden."""
+    text = text.strip()
+    if text == "free":
         return None
-    ports = {}
+    ports = dict(STANDARD_PORTS)
+    if text in ("", "default"):
+        return ports
     for item in text.split(","):
         name, sep, port = item.partition("=")
-        if not sep or not port.strip().isdigit():
-            fail(f"bad --ports entry {item!r}; expected name=port, e.g. control=9700")
-        ports[name.strip()] = int(port)
+        name = name.strip()
+        if not sep or not port.strip().isdigit() or name not in STANDARD_PORTS:
+            fail(f"bad --ports entry {item!r}; expected name=port with name in {', '.join(STANDARD_PORTS)}")
+        ports[name] = int(port)
     return ports
 
 
@@ -42,6 +53,10 @@ def print_stack(stack: Any) -> None:
     typer.echo("")
     # These are the fixed local dev tokens from CONTRACTS §2, not secrets.
     print_table(["ROLE", "DEV TOKEN"], [[role, token] for role, token in sorted(dict(stack.tokens).items())])
+    shared_key = getattr(stack, "shared_api_key", None)
+    if shared_key:
+        # The legacy shared credential that cutover retires; needed by `warpy cutover verify --key`.
+        typer.echo(f"\nlegacy shared claims API key (retire at cutover): {shared_key}")
 
 
 def start(base_dir: Path, ports: dict[str, int] | None) -> Any:
@@ -71,7 +86,7 @@ def up(
         stack.stop()
 
 
-def demo(ports: str = typer.Option("default", "--ports", help=PORTS_HELP)) -> None:
+def demo(ports: str = typer.Option("free", "--ports", help=PORTS_HELP)) -> None:
     """Start a throwaway stack in a temp dir and run the Maya/Dev/scheduler story end to end."""
     with tempfile.TemporaryDirectory(prefix="warpy-demo-") as tmp:
         stack = start(Path(tmp), parse_ports(ports))

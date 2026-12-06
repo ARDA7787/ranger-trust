@@ -135,12 +135,19 @@ def revoke_subject(
 
 
 def disable_principal(session: Session, principal: db.Principal, requested_by: str) -> RevocationResult:
-    """Offboarding: disable the person and revoke every grant tree they are the root subject of."""
+    """Offboarding revokes the person's grants and suspends the mandates they sponsor."""
     principal.status = "disabled"
     append_event(
         session, principal.tenant, events.PRINCIPAL_UPDATED, states.principal_state(principal).model_dump(mode="json")
     )
     roots = active_root_grants(session, principal.tenant, subject=principal.id)
+    sponsored = session.scalars(select(db.Mandate).where(
+        db.Mandate.tenant == principal.tenant, db.Mandate.sponsor == principal.id, db.Mandate.status == "active"
+    )).all()
+    for mandate in sponsored:
+        mandate.status = "suspended"
+        append_event(session, mandate.tenant, events.MANDATE_UPDATED, states.mandate_state(mandate).model_dump(mode="json"))
+        roots.extend(active_root_grants(session, principal.tenant, mandate_id=mandate.id))
     return revoke_trees(
         session, principal.tenant, [g.id for g in roots], "principal deprovisioned", requested_by, f"subject:{principal.id}"
     )

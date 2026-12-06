@@ -95,6 +95,21 @@ def test_trace_links_reads_and_lists_missing_receipts(control):
     control.get("/v1/evidence/trace/op_nope", expect=404)
 
 
+def test_trace_distinguishes_shadow_decisions_from_observed_dispatches(control) -> None:
+    records = make_chain("gateway-1", [
+        {"operation_id": "op_shadow", "verdict": "allow", "enforced": False},
+        {"operation_id": "op_old_observe", "verdict": "deny", "enforced": False},
+    ])
+    assert ship(control, "/v1/evidence/records", "records", records).json()["accepted"] == 2
+    dispatched = outcome("gateway-1", "op_old_observe", "dispatched")
+    assert ship(control, "/v1/evidence/outcomes", "outcomes", [dispatched]).json()["accepted"] == 1
+
+    assert control.get("/v1/evidence/trace/op_shadow")["missing"] == []
+    assert control.get("/v1/evidence/trace/op_old_observe")["missing"] == [
+        "no receipt for op_old_observe (dispatched, never confirmed)"
+    ]
+
+
 def test_verify_passes_then_detects_tampering(control):
     seed_evidence(control)
     assert control.get("/v1/evidence/verify", tenant="acme") == {"ok": True, "problems": []}

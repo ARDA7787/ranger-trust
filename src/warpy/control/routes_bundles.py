@@ -33,7 +33,9 @@ class ProposeIn(BaseModel):
 
 
 class ActivateIn(BaseModel):
-    ranger_policy_versions: dict[str, Annotated[StrictInt, Field(gt=0)]] = Field(min_length=1)
+    ranger_policy_versions: dict[
+        Annotated[str, Field(pattern=r"^[1-9][0-9]*$")], Annotated[StrictInt, Field(gt=0)]
+    ] = Field(min_length=1)
 
 
 def _active_row(session: Session, tenant: str) -> db.PolicyBundleRow | None:

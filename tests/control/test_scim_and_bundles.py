@@ -103,7 +103,7 @@ def test_propose_returns_proposed_and_duplicate_version_conflicts(control):
 def test_rollout_requires_approval_pause_and_ranger_revisions(control) -> None:
     path = "/v1/policy-bundles/acme"
     control.post("/v1/policy-bundles", {"bundle": acme_bundle(version="v2")}, role="author")
-    revisions = {"ranger_policy_versions": {"agent-tools": 5, "agent-data": 7, "trino": 10}}
+    revisions = {"ranger_policy_versions": {"11": 5, "12": 7, "13": 10}}
     control.post(f"{path}/v2/activate", revisions, role="approver", expect=409)
     control.post(f"{path}/v2/approve", role="approver")
     control.post(f"{path}/v2/activate", revisions, role="approver", expect=409)

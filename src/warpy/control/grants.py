@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING
 
 import httpx
@@ -160,6 +161,21 @@ def issue_from_mandate(
         raise ExchangeError(INVALID_GRANT, f"mandate {mandate_id!r} is {mandate.status}")
 
     bundle = _active_bundle(session, deployment.tenant)
+    definition = bundle.mandates.get(mandate_id)
+    if definition is None or definition.status != "active":
+        raise ExchangeError(INVALID_GRANT, f"mandate {mandate_id!r} for purpose {mandate.purpose!r} is not active in the bundle")
+    sponsor = session.get(db.Principal, mandate.sponsor)
+    if sponsor is None or sponsor.tenant != deployment.tenant or sponsor.kind != "person" or sponsor.status != "active":
+        raise ExchangeError(INVALID_GRANT, f"mandate {mandate_id!r} has no active sponsor")
+    try:
+        review_date = date.fromisoformat(definition.review_date)
+    except ValueError as exc:
+        raise ExchangeError(INVALID_GRANT, f"mandate {mandate_id!r} has an invalid review date") from exc
+    review_at = datetime.combine(review_date, datetime.min.time(), tzinfo=UTC).timestamp()
+    now = time.time()
+    if review_at <= now:
+        raise ExchangeError(INVALID_GRANT, f"mandate {mandate_id!r} is past its review date")
+
     purpose = bundle.purposes.get(mandate.purpose)
     if purpose is None:
         raise ExchangeError(INVALID_GRANT, f"purpose {mandate.purpose!r} is not in the active bundle")
@@ -170,7 +186,6 @@ def issue_from_mandate(
         raise ExchangeError(INVALID_GRANT, f"purpose {purpose.name!r} does not trust {MANDATE_ISSUER!r}")
 
     grant_scope = _within(Scope.model_validate(mandate.scope), _parse_scope(scope))
-    now = time.time()
     run = _bind_run(session, deployment, run_id, parent_run_id=None)
     return _create_grant(
         session,
@@ -185,7 +200,7 @@ def issue_from_mandate(
         purpose_version=purpose.version,
         scope=grant_scope,
         now=now,
-        expires_at=now + bundle.grant_defaults.mandate_ttl_seconds,
+        expires_at=min(review_at, now + bundle.grant_defaults.mandate_ttl_seconds),
         act=Actor(sub=deployment.id, run=run.id),
     )
 

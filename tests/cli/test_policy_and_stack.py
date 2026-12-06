@@ -169,8 +169,16 @@ def fake_stack(monkeypatch):
 
 
 def test_parse_ports():
-    assert stack_commands.parse_ports("default") is None
-    assert stack_commands.parse_ports("control=9700, gateway=9701") == {"control": 9700, "gateway": 9701}
+    assert stack_commands.parse_ports("free") is None
+    assert stack_commands.parse_ports("default") == stack_commands.STANDARD_PORTS
+    overridden = stack_commands.parse_ports("control=9700, gateway=9701")
+    assert overridden == {**stack_commands.STANDARD_PORTS, "control": 9700, "gateway": 9701}
+
+
+def test_standard_ports_match_the_stack():
+    from warpy.stack import DEFAULT_PORTS
+
+    assert stack_commands.STANDARD_PORTS == DEFAULT_PORTS
 
 
 def test_up_prints_urls_and_tokens_and_stops_on_ctrl_c(fake_stack, run_cli, tmp_path, monkeypatch):
@@ -181,7 +189,7 @@ def test_up_prints_urls_and_tokens_and_stops_on_ctrl_c(fake_stack, run_cli, tmp_
     result = run_cli("up", "--dir", str(tmp_path / "state"), "--ports", "control=9700")
     assert result.exit_code == 0, result.output
     assert "http://127.0.0.1:8700" in result.stdout and "dev-author" in result.stdout
-    assert fake_stack[0].ports == {"control": 9700} and fake_stack[0].stopped
+    assert fake_stack[0].ports == {**stack_commands.STANDARD_PORTS, "control": 9700} and fake_stack[0].stopped
 
 
 def test_up_rejects_bad_ports(fake_stack, run_cli):

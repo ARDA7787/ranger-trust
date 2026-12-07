@@ -55,7 +55,7 @@ def test_ranger_failure_is_a_denial(failure: str) -> None:
 
     bundle = PolicyBundle(tenant="acme", version="v1", ranger_policy_versions={"21": 3})
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
-        decision, = RangerPdpClient("https://ranger", client=client).authorize(bundle, [_request()])
+        decision, = RangerPdpClient("https://ranger", client=client, bearer_token="fixture").authorize(bundle, [_request()])
     assert decision.allowed is False
 
 
@@ -72,3 +72,18 @@ def _allow(request_id: str) -> dict:
         "requestId": request_id, "decision": "ALLOW",
         "permissions": {"invoke": {"access": {"decision": "ALLOW", "policy": {"id": 21, "version": 3}}}},
     }
+
+
+def test_only_loopback_http_defaults_to_the_compose_identity() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.headers["X-Forwarded-User"] == "warpy"
+        return httpx.Response(200, json=_allow(json.loads(request.content)["requestId"]))
+
+    bundle = PolicyBundle(tenant="acme", version="v1", ranger_policy_versions={"21": 3})
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        decision, = RangerPdpClient("http://127.0.0.1:6500", client=client).authorize(
+            bundle, [_request()],
+        )
+        assert decision.allowed
+        with pytest.raises(ValueError, match="configure authentication"):
+            RangerPdpClient("https://ranger.example", client=client)

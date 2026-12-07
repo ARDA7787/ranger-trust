@@ -81,13 +81,13 @@ def test_drift_finds_manual_changes(ranger, gov):
     admin.apply(bundle)
     by_name = {p["name"]: p for p in fake.policies.values()}
     by_name["warpy.acme.tools:adjusters-use-claims-tools"]["policyItems"][0]["groups"].append("interns")
-    del fake.policies[by_name["warpy.acme.tools:nobody-exports-claim-files"]["id"]]
+    del fake.policies[by_name["warpy.acme.tools:deny-claims-payout-and-export"]["id"]]
     stray = copy.deepcopy(by_name["warpy.acme.data:quality-reads-claims"])
     stray.update(id=999, name="warpy.acme.hand-made", resources={"tenant": {"values": ["acme"]}, "dataset": {"values": ["*"]}})
     fake.policies[999] = stray
     drift = admin.drift(bundle)
     assert "agent-tools/warpy.acme.tools:adjusters-use-claims-tools: policyItems differs from the bundle" in drift
-    assert "agent-tools/warpy.acme.tools:nobody-exports-claim-files: missing in Ranger" in drift
+    assert "agent-tools/warpy.acme.tools:deny-claims-payout-and-export: missing in Ranger" in drift
     assert "agent-data/warpy.acme.hand-made: in Ranger but not in the bundle" in drift
     admin.apply(bundle)
     assert admin.drift(bundle) == []

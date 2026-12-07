@@ -70,7 +70,7 @@ def test_policies_with_same_resources_are_merged(ranger):
 
 def test_deny_and_delegate(ranger):
     names = by_name(ranger["agent-tools"])
-    deny = names["warpy.acme.tools:nobody-exports-claim-files"]
+    deny = names["warpy.acme.tools:deny-claims-payout-and-export"]
     assert deny["policyItems"] == []
     assert deny["denyPolicyItems"][0]["groups"] == ["public"]
     delegate = names["warpy.acme.delegate:dep-claims-assistant-delegates"]

@@ -10,6 +10,7 @@
     {
       "clientId": "claims-system",
       "name": "Claims business system",
+      "protocol": "openid-connect",
       "enabled": true,
       "publicClient": true,
       "standardFlowEnabled": true,
@@ -17,6 +18,16 @@
       "redirectUris": ["http://localhost:8704/*"],
       "webOrigins": ["+"],
       "protocolMappers": [
+        {
+          "name": "claims-system audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "claims-system",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        },
         {
           "name": "groups",
           "protocol": "openid-connect",
@@ -34,16 +45,18 @@
   ],
   "users": [
     {
+      "id": "00000000-0000-4000-8000-000000000001",
       "username": "maya",
       "enabled": true,
       "emailVerified": true,
       "firstName": "Maya",
       "lastName": "Adjuster",
       "email": "maya@acme.example",
-      "groups": ["/claims-adjusters"],
+      "groups": ["/claims-adjusters", "/claims-quality"],
       "credentials": [{"type": "password", "value": "maya-dev", "temporary": false}]
     },
     {
+      "id": "00000000-0000-4000-8000-000000000002",
       "username": "dev",
       "enabled": true,
       "emailVerified": true,
@@ -54,6 +67,7 @@
       "credentials": [{"type": "password", "value": "dev-dev", "temporary": false}]
     },
     {
+      "id": "00000000-0000-4000-8000-000000000003",
       "username": "sam",
       "enabled": true,
       "emailVerified": true,

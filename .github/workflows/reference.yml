@@ -1,0 +1,73 @@
+name: Ranger reference
+
+on:
+  push:
+    branches: [dev, 'agent/lead']
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reference:
+    name: Ranger ${{ matrix.check }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [demo, acceptance]
+    env:
+      WARPY_RANGER_URL: http://127.0.0.1:6080
+      WARPY_RANGER_PDP_URL: http://127.0.0.1:6500
+      WARPY_RANGER_USER: admin
+      WARPY_RANGER_PASSWORD: rangerR0cks!
+      WARPY_TRINO_URL: https://localhost:8090
+      WARPY_DATABASE_URL: postgresql+psycopg://warpy:warpy-dev@127.0.0.1:5433/warpy
+      WARPY_CLAIMS_DATABASE_URL: postgresql+psycopg://warpy:warpy-dev@127.0.0.1:5433/claims
+      WARPY_KEYCLOAK_ISSUER: http://127.0.0.1:8180/realms/acme
+      WARPY_KEYCLOAK_CLIENT_ID: claims-system
+      WARPY_DEMO_MAYA_PASSWORD: maya-dev
+      WARPY_DEMO_DEV_PASSWORD: dev-dev
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.12.0'
+      - run: uv sync --locked --extra postgres
+      - name: Generate temporary Trino identity and TLS keys
+        run: |
+          install -d deploy/compose/trino/identity deploy/compose/trino/tls
+          openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$RUNNER_TEMP/trino-signing.pem"
+          openssl pkey -in "$RUNNER_TEMP/trino-signing.pem" -pubout -out deploy/compose/trino/identity/public.pem
+          openssl req -new -x509 -newkey rsa:2048 -noenc -days 1 \
+            -subj /CN=localhost -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
+            -keyout "$RUNNER_TEMP/trino-tls-key.pem" -out "$RUNNER_TEMP/trino-ca.pem"
+          cat "$RUNNER_TEMP/trino-ca.pem" "$RUNNER_TEMP/trino-tls-key.pem" > deploy/compose/trino/tls/trino.pem
+          echo "WARPY_TRINO_SIGNING_KEY_FILE=$RUNNER_TEMP/trino-signing.pem" >> "$GITHUB_ENV"
+          echo "WARPY_TRINO_CA_FILE=$RUNNER_TEMP/trino-ca.pem" >> "$GITHUB_ENV"
+      - name: Start Ranger and Trino
+        run: |
+          sh deploy/build-ranger-pdp.sh
+          docker compose -f deploy/compose/docker-compose.yml --profile full --profile pdp up -d --wait --wait-timeout 540
+      - name: Run demo
+        if: matrix.check == 'demo'
+        run: uv run --locked --extra postgres warpy demo
+      - name: Run acceptance suite
+        if: matrix.check == 'acceptance'
+        run: uv run --locked --extra postgres pytest tests/reference -m acceptance -ra --junitxml=acceptance-results.xml
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && matrix.check == 'acceptance'
+        with:
+          name: acceptance-results
+          path: acceptance-results.xml
+      - name: Show service status
+        if: failure()
+        run: docker compose -f deploy/compose/docker-compose.yml --profile full --profile pdp ps -a
+      - name: Stop isolated reference services
+        if: always()
+        run: docker compose -f deploy/compose/docker-compose.yml --profile full --profile pdp down -v

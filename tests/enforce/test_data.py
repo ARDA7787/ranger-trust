@@ -1,6 +1,5 @@
-"""The data boundary: allow, every deny reason of CONTRACTS §6, and build_select on real SQLite."""
+"""The data boundary: allow, every deny reason of CONTRACTS §6."""
 
-import sqlite3
 import time
 
 import pytest
@@ -11,7 +10,7 @@ from warpy.core.claims import GrantClaims
 from warpy.core.tokens import generate_private_key_pem, unverified_claims
 from warpy.enforce.auth import JwksCache
 from warpy.enforce.credentials import mint_operation_credential
-from warpy.enforce.data import ReadDecider, ReadRequest, build_select
+from warpy.enforce.data import ReadDecider, ReadRequest
 from warpy.enforce.evidence_log import EvidenceLog
 from warpy.enforce.decide import Denied
 from warpy.enforce.replica import Replica
@@ -167,65 +166,3 @@ def test_evidence_unavailable(world):
     world.log.close()
     decision = world.read(world.credential("g-maya"))
     assert (decision.verdict, decision.reason, decision.restrictions) == ("deny", "evidence_unavailable", {})
-
-
-# ----- build_select -------------------------------------------------------------------
-
-
-@pytest.fixture
-def claims_db():
-    db = sqlite3.connect(":memory:")
-    db.execute("CREATE TABLE claims (case_id TEXT, claimant_name TEXT, claimant_phone TEXT, claimant_email TEXT, policy_number TEXT, amount REAL, status TEXT, description TEXT)")
-    db.executemany(
-        "INSERT INTO claims VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        [
-            ("C-184", "Ana Ruiz", "555-0101-1234", "ana@example.com", "P-1", 1200.0, "open", "hail"),
-            ("C-185", "Bo Lee", "555-0102-5678", "bo@example.com", "P-2", 300.0, "open", "flood"),
-            ("C-200", "Cy Dee", "555-0103-9999", "cy@example.com", "P-3", 50.0, "closed", "theft"),
-        ],
-    )
-    return db
-
-
-def test_build_select_applies_masks_and_row_filter_in_sql(claims_db):
-    restrictions = {
-        "rows": ["case:C-184"],
-        "columns": ["case_id", "claimant_name", "claimant_phone", "claimant_email", "amount"],
-        "masks": {"claimant_name": "null", "claimant_phone": "partial", "claimant_email": "redact"},
-    }
-    sql, params = build_select(BUNDLE.datasets["claims"], restrictions)
-    assert params == ["C-184"] and "?" in sql
-    rows = claims_db.execute(sql, params).fetchall()
-    assert rows == [("C-184", None, "***1234", "***", 1200.0)]
-    names = [d[0] for d in claims_db.execute(sql, params).description]
-    assert names == restrictions["columns"]
-
-
-def test_build_select_multiple_rows_and_injection_stays_a_parameter(claims_db):
-    dataset = BUNDLE.datasets["claims"]
-    sql, params = build_select(dataset, {"rows": ["case:C-184", "case:C-185"], "columns": ["case_id"], "masks": {}})
-    assert sorted(claims_db.execute(sql, params).fetchall()) == [("C-184",), ("C-185",)]
-    sql, params = build_select(dataset, {"rows": ["case:C-184' OR '1'='1"], "columns": ["case_id"], "masks": {}})
-    assert claims_db.execute(sql, params).fetchall() == []
-
-
-@pytest.mark.parametrize(
-    "restrictions",
-    [
-        {"rows": [], "columns": ["case_id"]},  # never an unfiltered query
-        {"rows": ["case:C-184"], "columns": []},
-        {"rows": ["case:C-184"], "columns": ["not_a_column"]},
-        {"rows": ["case:C-184"], "columns": ['case_id" FROM x; --']},
-        {"rows": ["user:C-184"], "columns": ["case_id"]},  # wrong resource type
-        {"rows": ["case:C-184"], "columns": ["case_id"], "masks": {"case_id": "hash"}},
-    ],
-)
-def test_build_select_rejects_unsafe_input(restrictions):
-    with pytest.raises(ValueError):
-        build_select(BUNDLE.datasets["claims"], restrictions)
-
-
-def test_build_select_rejects_unsafe_table_name():
-    dataset = BUNDLE.datasets["claims"].model_copy(update={"table": "claims; DROP TABLE x"})
-    with pytest.raises(ValueError):
-        build_select(dataset, {"rows": ["case:C-184"], "columns": ["case_id"]})

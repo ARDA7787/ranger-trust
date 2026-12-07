@@ -26,6 +26,7 @@ Read before you write any code:
 - `main`: reviewed releases only. **Nobody pushes to `main`.** The repo owner merges into it after review.
 - `dev`: the integration branch. Only the lead agent merges into `dev`.
 - `agent/<area>`: your working branch, created from `dev` (e.g. `agent/control`). Work in your own git worktree.
+- Retire a finished area branch after its tip is merged into `dev`, required CI passes, and its worktree has no outstanding work.
 
 Workflow:
 
@@ -89,8 +90,9 @@ The owner reads all of this code, so readability beats cleverness every time.
 - Python 3.13, managed by `uv`. All dependencies are already in `pyproject.toml`.
   Do not run `uv add` or edit `pyproject.toml`: ask the lead instead.
 - `uv sync` installs everything; `uv run <cmd>` runs inside the venv.
-- Docker is available for the full Ranger / Trino / Keycloak stack (`deploy/compose`), but
-  the default local stack (`warpy up`) runs without it.
+- The reference stack connects to Ranger Admin, Ranger PDP, Trino, and PostgreSQL.
+  See `deploy/README.md` for the Compose setup and Keycloak fixture. GitHub Actions
+  runs the live reference checks. Unit tests stay offline.
 
 ## 7. Security rules
 

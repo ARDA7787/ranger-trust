@@ -87,7 +87,9 @@ def test_author_cannot_approve_own_bundle(control):
     assert "different" in response.json()["detail"]
     assert control.get("/v1/policy-bundles/acme/active")["version"] == "v1"
     body = control.post("/v1/policy-bundles/acme/v2/approve", role="approver")
-    assert body["status"] == "active" and body["approver"] == "bob" and body["author"] == "alice"
+    assert body["status"] == "approved" and body["approver"] == "bob" and body["author"] == "alice"
+    assert control.get("/v1/policy-bundles/acme/active")["version"] == "v1"
+    assert control.get("/v1/policy-bundles/acme/v2/bundle")["version"] == "v2"
 
 
 def test_propose_returns_proposed_and_duplicate_version_conflicts(control):
@@ -96,6 +98,28 @@ def test_propose_returns_proposed_and_duplicate_version_conflicts(control):
     control.post("/v1/policy-bundles", {"bundle": acme_bundle(version="v2")}, role="author", expect=409)
     history = {h["version"]: h for h in control.get("/v1/policy-bundles/acme")}
     assert history["v1"]["status"] == "active" and history["v2"]["status"] == "proposed"
+
+
+def test_rollout_requires_approval_pause_and_ranger_revisions(control) -> None:
+    path = "/v1/policy-bundles/acme"
+    control.post("/v1/policy-bundles", {"bundle": acme_bundle(version="v2")}, role="author")
+    revisions = {"ranger_policy_versions": {"11": 5, "12": 7, "13": 10}}
+    control.post(f"{path}/v2/activate", revisions, role="approver", expect=409)
+    control.post(f"{path}/v2/approve", role="approver")
+    control.post(f"{path}/v2/activate", revisions, role="approver", expect=409)
+    control.post(f"{path}/v2/activate", {"ranger_policy_versions": {}}, role="approver", expect=422)
+
+    paused = control.post(f"{path}/pause", role="approver")
+    assert paused["version"] == "v1"
+    assert control.post(f"{path}/pause", role="approver") == paused
+    control.get(f"{path}/active", expect=404)
+    assert control.events()[-1]["type"] == "policy.paused"
+    assert control.mandate_grant().json()["error"] == "invalid_grant"
+    snapshot = control.client.get("/v1/snapshot", headers=control.boundary_headers())
+    assert "acme" not in snapshot.json()["state"]["bundles"]
+
+    control.post(f"{path}/v2/activate", revisions, role="approver")
+    assert control.get(f"{path}/active")["ranger_policy_versions"] == revisions["ranger_policy_versions"]
 
 
 def test_activation_retires_missing_purposes_and_emits_events(control):
@@ -115,7 +139,10 @@ def test_rollback_reactivates_old_bundle_and_never_touches_grants(control):
     live = control.task_grant(resources=["case:C-185"])
     control.activate(acme_bundle(version="v2", quality=False))
     before = len(control.events())
-    control.post("/v1/policy-bundles/acme/v1/rollback", role="approver")
+    staged = control.post("/v1/policy-bundles/acme/v1/rollback", role="approver")
+    assert staged["status"] == "approved"
+    assert control.get("/v1/policy-bundles/acme/active")["version"] == "v2"
+    control.publish("acme", "v1")
     assert control.get("/v1/policy-bundles/acme/active")["version"] == "v1"
     types = {e["type"] for e in control.events(since=before)}
     assert "grant.revoked" not in types and "grant.issued" not in types and "policy.activated" in types
@@ -132,8 +159,20 @@ def test_retiring_a_purpose_revokes_its_grants_and_rollback_cannot_revive_them(c
     control.activate(acme_bundle(version="v2", quality=False))
     assert control.get(f"/v1/grants/{grant_id}")["status"] == "revoked"
     assert control.get(f"/v1/grants/{review['grant_id']}")["status"] == "active"
-    control.post("/v1/policy-bundles/acme/v1/rollback", role="approver")
+    control.rollback("v1")
     assert control.get(f"/v1/grants/{grant_id}")["status"] == "revoked"
+
+
+def test_explicit_purpose_retirement_creates_tombstones(control) -> None:
+    root = control.task_grant()
+    child = control.child_grant(root["access_token"])
+    bundle = acme_bundle(version="v2")
+    bundle["purposes"]["claim-review"]["status"] = "retired"
+
+    control.activate(bundle)
+    control.rollback("v1")
+    for grant in (root, child):
+        assert control.get(f"/v1/grants/{grant['grant_id']}")["status"] == "revoked"
 
 
 def test_rollback_needs_a_previously_approved_bundle(control):

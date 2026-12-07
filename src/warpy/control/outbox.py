@@ -3,7 +3,7 @@
 Each authority change appends an event in the SAME transaction as the change
 itself (call ``append_event`` inside ``Store.write()``), so an event exists if and
 only if its change committed. ``seq`` comes from the integer primary key; the
-process-wide write lock in ``store`` makes seq order equal commit order.
+database write serialization makes seq order equal commit order.
 
 ``snapshot`` simply replays every event through ``AuthorityState.apply``. That is
 the same code a replica runs, so a snapshot is by construction exactly "events
@@ -24,7 +24,7 @@ def append_event(session: Session, tenant: str, type: str, data: dict) -> Event:
     """Append one event inside the caller's transaction and return it (with its seq).
 
     ``data`` must be JSON-ready (use ``model_dump(mode="json")``). ``at`` is taken
-    now, just before commit, so it never claims a commit earlier than reality.
+    before commit. It is the event's creation time, which bounds the commit from below.
     """
     row = OutboxEvent(tenant=tenant, type=type, at=time.time(), data=data)
     session.add(row)

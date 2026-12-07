@@ -1,24 +1,13 @@
-"""Policy as code: plan, apply, approve, bundle history, rollback, and Ranger sync/drift.
-
-The flow keeps author and approver separate (PRD administrative safety):
-
-    warpy plan                 compile governance.yaml, diff it against the active bundle
-    warpy apply                propose it (author role)
-    warpy approve <version>    activate it (approver role; control refuses author == approver)
-    warpy ranger sync          publish the ACTIVE bundle to Ranger Admin
-    warpy ranger drift         show where Ranger differs from the active bundle
-
-The compiler and Ranger client belong to the ranger area; they are imported
-inside the functions so the rest of the CLI works without them.
-"""
+"""Compile and review governance, then publish approved policy through Ranger."""
 
 from pathlib import Path
-from typing import Any
 
+import httpx
 import typer
 
-from warpy.cli.client import CliSettings, get_settings
+from warpy.cli.client import DEV_TOKENS, CliSettings, error_detail, get_settings
 from warpy.cli.output import FAIL_MARK, OK_MARK, fail, print_json, print_table, when
+from warpy.core.bundle import PolicyBundle
 
 DEFAULT_GOVERNANCE_FILE = "governance.yaml"
 DEFAULT_RANGER_URL = "http://127.0.0.1:6080"
@@ -47,7 +36,7 @@ def resolve_governance_file(file: Path | None) -> Path:
     return reference
 
 
-def compile_file(path: Path, version: str | None) -> Any:
+def compile_file(path: Path, version: str | None) -> PolicyBundle:
     """Compile governance.yaml into a PolicyBundle, turning compiler errors into a clean exit."""
     import yaml
 
@@ -59,10 +48,8 @@ def compile_file(path: Path, version: str | None) -> Any:
         fail(f"cannot compile {path}: {exc}")
 
 
-def active_bundle(settings: CliSettings, tenant: str) -> Any | None:
+def active_bundle(settings: CliSettings, tenant: str) -> PolicyBundle | None:
     """The tenant's active PolicyBundle from control, or None if nothing is active yet."""
-    from warpy.core.bundle import PolicyBundle
-
     raw = settings.client().get_or_none(f"/v1/policy-bundles/{tenant}/active")
     return PolicyBundle.model_validate(raw) if raw else None
 
@@ -97,7 +84,7 @@ def apply(
     file: Path = typer.Argument(None, help="governance.yaml to compile (default ./governance.yaml)."),
     version: str = typer.Option(None, help="Version label (default: chosen by the compiler)."),
 ) -> None:
-    """Propose the compiled bundle (author role). It is NOT active until someone else approves it."""
+    """Propose a compiled bundle for a separate approver to publish."""
     settings = get_settings(ctx)
     bundle = compile_file(resolve_governance_file(file), version)
     result = settings.client("author").post("/v1/policy-bundles", {"bundle": bundle.model_dump(mode="json")})
@@ -109,9 +96,9 @@ def apply(
 
 
 def approve(ctx: typer.Context, version: str = typer.Argument(..., help="Proposed bundle version.")) -> None:
-    """Approve and activate a proposed bundle (approver role; must not be its author)."""
+    """Approve a proposed bundle and activate it after Ranger confirms the revision."""
     settings = get_settings(ctx)
-    result = settings.client("approver").post(f"/v1/policy-bundles/{settings.tenant}/{version}/approve")
+    result = _release(settings, version, "approve")
     if settings.json_output:
         print_json(result)
     else:
@@ -134,9 +121,9 @@ def bundles(ctx: typer.Context) -> None:
 
 
 def rollback(ctx: typer.Context, version: str = typer.Argument(..., help="Older bundle version to re-activate.")) -> None:
-    """Re-activate an older bundle (approver role). Revoked grants stay revoked."""
+    """Publish and verify a previously active bundle before rolling back."""
     settings = get_settings(ctx)
-    result = settings.client("approver").post(f"/v1/policy-bundles/{settings.tenant}/{version}/rollback")
+    result = _release(settings, version, "rollback")
     if settings.json_output:
         print_json(result)
     else:
@@ -152,46 +139,50 @@ RANGER_PASSWORD_OPTION = typer.Option(
 )
 
 
-def _ranger_call(url: str, user: str, password: str, call: str, bundle: Any) -> Any:
-    """Run RangerAdmin.<call>(bundle), turning connection and API errors into a clean exit."""
-    import httpx
+def _release(settings: CliSettings, version: str, mode: str) -> dict:
+    """Load the approved candidate from control and use the shared publication path."""
+    from warpy.ranger.admin import RangerAdminError
+    from warpy.stack import publish_bundle
 
-    from warpy.ranger.admin import RangerAdmin, RangerAdminError
-
-    admin = RangerAdmin(url, user, password)
+    path = f"/v1/policy-bundles/{settings.tenant}/{version}/bundle"
+    raw = settings.client("approver").get(path)
+    bundle = PolicyBundle.model_validate(raw)
+    if (bundle.tenant, bundle.version) != (settings.tenant, version):
+        fail("control returned a different policy bundle")
     try:
-        return getattr(admin, call)(bundle)
-    except (RangerAdminError, httpx.HTTPError) as exc:
-        fail(f"Ranger Admin at {url}: {exc}")
-    finally:
-        admin.close()
+        return publish_bundle(
+            settings.control_url, settings.token or DEV_TOKENS["approver"], bundle, mode=mode,
+        )
+    except httpx.HTTPStatusError as exc:
+        fail(f"policy publication failed (HTTP {exc.response.status_code}): {error_detail(exc.response)}")
+    except (httpx.HTTPError, RangerAdminError, RuntimeError, ValueError, OSError) as exc:
+        fail(f"policy publication failed: {exc}")
 
 
-def _require_active(settings: CliSettings) -> Any:
+def _require_active(settings: CliSettings) -> PolicyBundle:
     bundle = active_bundle(settings, settings.tenant)
     if bundle is None:
         fail(f"tenant {settings.tenant} has no active bundle; run `warpy apply` and `warpy approve` first")
     return bundle
 
 
-def ranger_sync(
-    ctx: typer.Context,
-    ranger_url: str = RANGER_URL_OPTION,
-    ranger_user: str = RANGER_USER_OPTION,
-    ranger_password: str = RANGER_PASSWORD_OPTION,
-) -> None:
-    """Publish the tenant's ACTIVE (approved) bundle to Ranger Admin."""
+def ranger_sync(ctx: typer.Context) -> None:
+    """Republish the active revision and verify that Ranger loaded it."""
     settings = get_settings(ctx)
-    bundle = _require_active(settings)
-    result = _ranger_call(ranger_url, ranger_user, ranger_password, "apply", bundle)
+    active = active_bundle(settings, settings.tenant)
+    if active is not None:
+        version = active.version
+    else:
+        rows = settings.client().get(f"/v1/policy-bundles/{settings.tenant}")
+        paused = [row for row in rows if row["status"] == "paused"]
+        if not paused:
+            fail(f"tenant {settings.tenant} has no active or paused bundle")
+        version = max(paused, key=lambda row: row.get("activated_at") or 0)["version"]
+    result = _release(settings, version, "sync")
     if settings.json_output:
         print_json(result)
         return
-    typer.echo(f"published bundle {bundle.version} to {ranger_url}")
-    for service, changes in (result or {}).items():
-        typer.echo(f"  {service}: {len(changes)} change(s)")
-        for change in changes:
-            typer.echo(f"    {change}")
+    typer.echo(f"{OK_MARK} republished and verified bundle {version} for tenant {settings.tenant}")
 
 
 def ranger_drift(
@@ -201,9 +192,17 @@ def ranger_drift(
     ranger_password: str = RANGER_PASSWORD_OPTION,
 ) -> None:
     """Compare Ranger's policies with the active bundle. Exit 1 if they drifted."""
+    from warpy.ranger.admin import RangerAdmin, RangerAdminError
+
     settings = get_settings(ctx)
     bundle = _require_active(settings)
-    problems = _ranger_call(ranger_url, ranger_user, ranger_password, "drift", bundle)
+    admin = RangerAdmin(ranger_url, ranger_user, ranger_password, trino_service="trino")
+    try:
+        problems = admin.drift(bundle)
+    except (RangerAdminError, httpx.HTTPError) as exc:
+        fail(f"Ranger drift check failed: {exc}")
+    finally:
+        admin.close()
     if settings.json_output:
         print_json({"version": bundle.version, "drift": problems})
     elif problems:

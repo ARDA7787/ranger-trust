@@ -1,8 +1,11 @@
 """POST /oauth/token: the three exchanges (CONTRACTS 3a/3b/3c) and every rejection."""
 
+import httpx
 import jwt
 
 from tests.control.helpers import acme_bundle, assert_oauth_error
+from warpy.control.store import WRITE_LOCK
+from warpy.core.bundle import AccessRequest, AccessResult, PolicyBundle
 from warpy.core.claims import GrantClaims
 from warpy.core.scope import Scope
 from warpy.core.tokens import TOKEN_TYPE_TASK_ASSERTION, TYP_GRANT, verify_jwt
@@ -199,6 +202,22 @@ def test_suspended_mandate_is_rejected(control):
     assert_oauth_error(control.mandate_grant(), "invalid_grant", "suspended")
 
 
+def test_past_mandate_review_date_rejects_new_grants(control) -> None:
+    bundle = acme_bundle(version="v2")
+    bundle["mandates"]["mdt-nightly-quality"]["review_date"] = "2020-01-01"
+    control.activate(bundle)
+
+    assert_oauth_error(control.mandate_grant(), "invalid_grant", "past its review date")
+
+
+def test_disabling_mandate_sponsor_revokes_grants(control) -> None:
+    grant = control.mandate_grant().json()
+    control.post("/v1/principals", {"id": "sam", "tenant": "acme", "status": "disabled"})
+
+    assert control.get(f"/v1/grants/{grant['grant_id']}")["status"] == "revoked"
+    assert_oauth_error(control.mandate_grant(), "invalid_grant", "suspended")
+
+
 # --- 3c rejections -----------------------------------------------------------------
 
 
@@ -216,6 +235,54 @@ def test_broader_child_scope_is_rejected(control):
 def test_delegation_not_allowed_by_policy_is_rejected(control):
     parent = control.task_grant()
     assert_oauth_error(control.delegate(parent["access_token"], "dep-nightly-report"), "unauthorized_client", "may not delegate")
+
+
+def test_delegation_without_ranger_is_denied(control) -> None:
+    parent = control.task_grant()
+    control.app.state.ranger_client = None
+
+    assert_oauth_error(control.delegate(parent["access_token"]), "unauthorized_client", "Ranger PDP is not configured")
+    assert len(control.get("/v1/grants", tenant="acme")) == 1
+
+
+def test_ranger_outage_denies_delegation(control, monkeypatch) -> None:
+    parent = control.task_grant()
+
+    def unavailable(bundle: PolicyBundle, requests: list[AccessRequest]) -> list[AccessResult]:
+        raise httpx.ConnectError("Ranger unavailable")
+
+    monkeypatch.setattr(control.app.state.ranger_client, "authorize", unavailable)
+    assert_oauth_error(control.delegate(parent["access_token"]), "unauthorized_client", "Ranger PDP is unavailable")
+    assert len(control.get("/v1/grants", tenant="acme")) == 1
+
+
+def test_delegate_revalidates_parent_after_ranger_call(control, monkeypatch) -> None:
+    parent = control.task_grant()
+
+    def allow_after_revocation(bundle: PolicyBundle, requests: list[AccessRequest]) -> list[AccessResult]:
+        # The operator must be able to commit a revocation while Ranger responds.
+        assert WRITE_LOCK.acquire(blocking=False)
+        WRITE_LOCK.release()
+        control.post(f"/v1/grants/{parent['grant_id']}/revoke", {"reason": "test"})
+        return [AccessResult(allowed=True, reason="fixture allow")]
+
+    monkeypatch.setattr(control.app.state.ranger_client, "authorize", allow_after_revocation)
+    assert_oauth_error(control.delegate(parent["access_token"]), "invalid_grant", "revoked")
+    assert len(control.get("/v1/grants", tenant="acme")) == 1
+
+
+def test_delegate_rechecks_bundle_after_ranger_call(control, monkeypatch) -> None:
+    parent = control.task_grant()
+
+    def allow_after_policy_change(bundle: PolicyBundle, requests: list[AccessRequest]) -> list[AccessResult]:
+        assert WRITE_LOCK.acquire(blocking=False)
+        WRITE_LOCK.release()
+        control.activate(acme_bundle(version="v2"))
+        return [AccessResult(allowed=True, reason="fixture allow")]
+
+    monkeypatch.setattr(control.app.state.ranger_client, "authorize", allow_after_policy_change)
+    assert_oauth_error(control.delegate(parent["access_token"]), "unauthorized_client", "policy changed")
+    assert len(control.get("/v1/grants", tenant="acme")) == 1
 
 
 def test_depth_cap_is_enforced(control):

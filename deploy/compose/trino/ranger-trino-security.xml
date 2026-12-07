@@ -4,9 +4,8 @@
   <property><name>ranger.plugin.trino.service.name</name><value>trino</value></property>
   <property><name>ranger.plugin.trino.policy.cache.dir</name><value>/tmp/ranger-trino-cache</value></property>
   <property><name>ranger.plugin.trino.policy.pollIntervalMs</name><value>5000</value></property>
-  <!-- Purpose groups (warpy-purpose-<name>) are assigned to read principals in Ranger. -->
-  <property><name>ranger.plugin.trino.use.rangerGroups</name><value>true</value></property>
-  <property><name>ranger.plugin.trino.use.only.rangerGroups</name><value>true</value></property>
+  <property><name>ranger.plugin.trino.use.rangerGroups</name><value>false</value></property>
+  <property><name>ranger.plugin.trino.use.only.rangerGroups</name><value>false</value></property>
   <property><name>ranger.plugin.trino.super.users</name><value></value></property>
   <property><name>ranger.plugin.trino.super.groups</name><value></value></property>
 </configuration>

@@ -1,17 +1,16 @@
-"""Claims data service: per-read decisions, masks in SQL, receipts, bindings, legacy cutover.
+"""Claims data decisions and verified Trino transport using fixed backend responses."""
 
-Uses the real warpy.enforce ReadDecider and EvidenceLog with a fake replica
-(a fixed AuthorityState) so the test runs offline and fast.
-"""
-
-import sqlite3
+import json
 import time
 from contextlib import contextmanager
+from unittest.mock import MagicMock
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.engine import Engine
 
-from warpy.core.bundle import Dataset, Policy, PolicyBundle, PurposeDef, ReadMapping, ToolArg, ToolManifest
+from warpy.core.bundle import Dataset, PolicyBundle, PurposeDef, ReadMapping, ToolArg, ToolManifest
 from warpy.core.canonical import digest
 from warpy.core.claims import Actor, OperationClaims
 from warpy.core.evidence import AuthorityCheckpoint
@@ -19,12 +18,16 @@ from warpy.core.scope import Scope
 from warpy.core.state import (
     AuthorityState, DeploymentState, GrantState, MandateState, PrincipalState, PurposeState, RunState, purpose_key,
 )
-from warpy.core.tokens import TYP_OPERATION, generate_private_key_pem, make_jwks, public_jwk, sign_jwt
+from warpy.core.tokens import TYP_OPERATION, generate_private_key_pem, make_jwks, public_jwk, sign_jwt, verify_jwt
 from warpy.enforce.auth import StaticJwks
 from warpy.enforce.evidence_log import EvidenceLog
+from warpy.ranger.pdp import RangerPdpClient
 from warpy.reference.claims import data_service, seed
+from warpy.reference.claims.trino_reader import TrinoReader
 
 GATEWAY_KEY = generate_private_key_pem()
+TRINO_KEY = generate_private_key_pem()
+TRINO_JWKS = make_jwks(public_jwk(TRINO_KEY, "warpy-trino"))
 CLAIM_FIELDS = ["case_id", "claimant_name", "claimant_phone", "claimant_email", "policy_number", "amount", "status", "description"]
 DOC_FIELDS = ["attachment_id", "filename", "content"]
 
@@ -52,14 +55,7 @@ def bundle() -> PolicyBundle:
             "attachments": Dataset(name="attachments", table="attachments", key_column="case_id", resource_type="case",
                                    columns=["attachment_id", "case_id", "filename", "content"]),
         },
-        policies=[
-            Policy(id="p1", name="adjusters", service="agent-data", resources={"tenant": ["acme"], "dataset": ["*"]},
-                   groups=["claims-adjusters"], access=["select"], conditions={"purpose": ["claim-review"]}),
-            Policy(id="p2", name="quality", service="agent-data", resources={"tenant": ["acme"], "dataset": ["claims", "attachments"]},
-                   groups=["claims-quality"], access=["select"], conditions={"purpose": ["quality-sampling"]}),
-            Policy(id="p3", name="deployments", service="agent-data", resources={"tenant": ["acme"], "dataset": ["*"]},
-                   users=["dep-claims-assistant", "dep-nightly-report"], access=["select"]),
-        ],
+        ranger_policy_versions={"71": 1},
     )
 
 
@@ -112,7 +108,10 @@ class FakeReplica:
         return {tenant: b.version for tenant, b in self.state.bundles.items()}
 
     def ensure_known(self, grant_id: str) -> None:
-        """The fake has no control plane to catch up from."""
+        """The fixture has no control plane to catch up from."""
+
+    def add_revoked_listener(self, listener) -> None:
+        """Keep the same registration interface as the actual replica."""
 
 
 def credential(grant_id: str, tool: str, case_id: str, *, operation_id: str = "op_tool") -> str:
@@ -129,19 +128,82 @@ def credential(grant_id: str, tool: str, case_id: str, *, operation_id: str = "o
     return sign_jwt(claims.model_dump(exclude_none=True), GATEWAY_KEY, kid="gateway-1", typ=TYP_OPERATION)
 
 
+def ranger_reply(request: httpx.Request) -> httpx.Response:
+    """The fixture grants standing authority so the read decision can be tested independently."""
+    body = json.loads(request.content)
+    return httpx.Response(200, json={
+        "requestId": body["requestId"], "decision": "ALLOW",
+        "permissions": {"select": {"access": {"decision": "ALLOW", "policy": {"id": 71, "version": 1}}}},
+    })
+
+
+class TrinoFixture:
+    """Record the protected query and return a fixed response in Trino's shape."""
+
+    def __init__(self) -> None:
+        self.probe_revision = "v1"
+        self.probes = 0
+        self.selects: list[str] = []
+        self.continuations: list[str] = []
+        self.continuation: dict | None = None
+        self.statements: list[tuple[str, dict]] = []
+        self.engine = MagicMock(spec=Engine)
+        connection = self.engine.begin.return_value.__enter__.return_value
+        connection.execute.side_effect = lambda statement, params=None: self.statements.append((str(statement), params or {}))
+        self.payload: dict | None = None
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        token = request.headers["Authorization"].removeprefix("Bearer ")
+        claims = verify_jwt(token, TRINO_JWKS, typ="JWT", issuer="warpy-trino", audience="warpy-trino")
+        assert claims["sub"] == request.headers["X-Trino-User"]
+        if request.method == "GET":
+            self.continuations.append(claims["sub"])
+            return httpx.Response(200, json=self.continuation)
+        sql = request.content.decode()
+        if "warpy_policy_probe" in sql:
+            assert ":ranger-probe:" in claims["sub"]
+            self.probes += 1
+            return httpx.Response(200, json={
+                "id": "probe01", "columns": [{"name": "marker"}], "data": [[self.probe_revision]],
+            })
+        assert claims["exp"] - claims["iat"] <= 10
+        self.selects.append(sql)
+        if self.payload is not None:
+            return httpx.Response(200, json=self.payload)
+        case = next(row for row in seed.CLAIMS if f"'{row['case_id']}'" in sql).copy()
+        if ":quality-sampling:" in claims["sub"]:
+            case.update(claimant_name="***", policy_number="***", claimant_phone="***", claimant_email="***")
+        else:
+            case.update(claimant_phone="***" + case["claimant_phone"][-4:], claimant_email="***")
+        return httpx.Response(200, json={
+            "id": "actual_trino_query_01",
+            "columns": [{"name": field, "typeSignature": {"rawType": "varchar"}} for field in CLAIM_FIELDS],
+            "data": [[case[field] for field in CLAIM_FIELDS]],
+        })
+
+
 @pytest.fixture
 def world(tmp_path):
     db = tmp_path / "claims.db"
     seed.seed_claims_db(db)
     settings = data_service.DataServiceSettings(
         control_url="http://control.invalid", key_pem=generate_private_key_pem(), db_path=str(db),
-        shared_api_key="legacy-secret", log_path=str(tmp_path / "log.db"), bindings_path=str(tmp_path / "bindings.db"),
+        shared_api_key="legacy-secret", log_path=str(tmp_path / "log.db"), legacy_enabled=True,
+        admin_tokens=["dev-responder"],
     )
     replica = FakeReplica(authority_state())
     log = EvidenceLog(settings.log_path)
-    app = data_service.create_app(settings, replica=replica, evidence_log=log,
-                                  boundary_jwks=StaticJwks(make_jwks(public_jwk(GATEWAY_KEY, "gateway-1"))))
-    return TestClient(app), replica, log, settings
+    trino = TrinoFixture()
+    reader = TrinoReader(
+        "https://trino.invalid", private_key_pem=TRINO_KEY, ca_file="", bindings_database_url="",
+        bindings_engine=trino.engine, client=httpx.Client(transport=httpx.MockTransport(trino)),
+    )
+    ranger = RangerPdpClient("http://127.0.0.1", client=httpx.Client(transport=httpx.MockTransport(ranger_reply)))
+    app = data_service.create_app(
+        settings, reader=reader, replica=replica, engine=ranger, evidence_log=log,
+        boundary_jwks=StaticJwks(make_jwks(public_jwk(GATEWAY_KEY, "gateway-1"))),
+    )
+    return TestClient(app), replica, log, trino
 
 
 def read(client: TestClient, token: str, case_id: str, dataset: str = "claims", fields=None):
@@ -150,8 +212,8 @@ def read(client: TestClient, token: str, case_id: str, dataset: str = "claims", 
     return client.post("/v1/read", json=body, headers={"Authorization": f"Bearer {token}"})
 
 
-def test_allowed_read_applies_claim_review_masks_and_returns_a_receipt(world) -> None:
-    client, _, log, settings = world
+def test_allowed_read_returns_native_response_and_query_receipt(world) -> None:
+    client, _, log, trino = world
     response = read(client, credential("grt_c184", "claims/get_claim", "C-184"), "C-184")
     assert response.status_code == 200, response.text
     row = response.json()["rows"][0]
@@ -163,10 +225,47 @@ def test_allowed_read_applies_claim_review_masks_and_returns_a_receipt(world) ->
     assert receipt["masked_fields"] == ["claimant_email", "claimant_phone"]
     outcomes = log.outcomes_for_operation(receipt["read_operation_id"])
     assert [o.status for o in outcomes] == ["confirmed"] and outcomes[0].receipt["query_id"] == receipt["query_id"]
-    binding = sqlite3.connect(settings.bindings_path).execute(
-        "SELECT grant_id, parent_operation_id FROM read_bindings WHERE read_operation_id = ?",
-        (receipt["read_operation_id"],)).fetchone()
-    assert binding == ("grt_c184", "op_tool")
+    assert receipt["query_id"] == "actual_trino_query_01"
+    [binding] = [parameters for query, parameters in trino.statements if query.startswith("INSERT")]
+    assert binding["grant"] == "grt_c184" and binding["parent_operation"] == "op_tool"
+    assert binding["key"] == "C-184" and binding["read_operation"] == receipt["read_operation_id"]
+    assert binding["principal"].startswith("warpy:acme:claim-review:")
+    assert trino.statements[-1][1] == {"principal": binding["principal"]}
+
+
+def test_unverified_ranger_revision_blocks_query_and_binding(world) -> None:
+    client, _, _, trino = world
+    trino.probe_revision = "unmasked Ranger probe"
+    response = read(client, credential("grt_c184", "claims/get_claim", "C-184"), "C-184")
+    assert response.status_code == 503
+    assert not trino.selects and not trino.statements
+
+
+def test_untrusted_trino_continuation_is_rejected(world) -> None:
+    client, _, _, trino = world
+    trino.payload = {"id": "q01", "nextUri": "https://untrusted.invalid/v1/statement/01"}
+    response = read(client, credential("grt_c184", "claims/get_claim", "C-184"), "C-184")
+    assert response.status_code == 503
+    assert trino.statements[-1][0].startswith("DELETE")
+
+
+def test_native_trino_pagination_keeps_the_bound_identity_and_receipt(world) -> None:
+    client, _, _, trino = world
+    trino.payload = {
+        "id": "real_query_45",
+        "columns": [{"name": field} for field in CLAIM_FIELDS],
+        "nextUri": "https://trino.invalid/v1/statement/executing/real_query_45/1",
+    }
+    row = seed.CLAIMS[0].copy()
+    row["claimant_phone"] = "***0142"
+    row["claimant_email"] = "***"
+    trino.continuation = {"id": "real_query_45", "data": [[row[field] for field in CLAIM_FIELDS]]}
+    result = read(client, credential("grt_c184", "claims/get_claim", "C-184"), "C-184").json()
+    assert result["rows"] == [row]
+    assert result["receipt"]["query_id"] == "real_query_45"
+    [binding] = [params for statement, params in trino.statements if statement.startswith("INSERT")]
+    assert trino.continuations == [binding["principal"]]
+    assert trino.probes == 1
 
 
 def test_quality_sampling_deidentifies_the_same_claim(world) -> None:

@@ -20,10 +20,23 @@ def test_claims_db_holds_the_reference_cases(tmp_path) -> None:
     assignments = dict(conn.execute("SELECT case_id, assignee FROM assignments").fetchall())
     assert assignments == {"C-184": "maya", "C-185": "maya", "C-200": "dev", "C-201": None}
     per_case = dict(conn.execute("SELECT case_id, COUNT(*) FROM attachments GROUP BY case_id").fetchall())
-    assert per_case["C-184"] == 2 and per_case["C-185"] == 2 and per_case["C-200"] == 2
+    assert per_case == {"C-184": 2, "C-185": 2, "C-200": 2, "C-201": 1}
     columns = [r[1] for r in conn.execute("PRAGMA table_info(claims)")]
     assert columns == ["case_id", "claimant_name", "claimant_phone", "claimant_email", "policy_number", "amount", "status", "description"]
     assert conn.execute("SELECT COUNT(*) FROM sent_messages").fetchone()[0] == 0
+
+
+def test_nightly_mandate_in_governance_covers_three_of_the_four_seeded_cases() -> None:
+    from warpy.ranger.compiler import compile_bundle, load_governance
+    from warpy.stack import GOVERNANCE_PATH
+
+    bundle = compile_bundle(load_governance(GOVERNANCE_PATH), version="test-v1")
+    mandate = bundle.mandates["mdt-nightly-quality"]
+    seeded_cases = {claim["case_id"] for claim in seed.CLAIMS}
+    assert seeded_cases == {"C-184", "C-185", "C-200", "C-201"}
+    assert mandate.scope.resources == ["case:C-184", "case:C-185", "case:C-200"]
+    assert "case:C-201" not in mandate.scope.resources
+    assert seed.ASSIGNMENTS["C-201"] is None
 
 
 def test_keys_cover_every_deployment_boundary_and_issuer() -> None:

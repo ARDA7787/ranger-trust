@@ -106,7 +106,8 @@ services:
 
   # Trino enforces the native Ranger row filters and column masks.
   trino:
-    image: trinodb/trino:476
+    # Trino 484 includes the Ranger 2.9 client for authenticated downloads.
+    image: trinodb/trino:484
     profiles: ["full"]
     hostname: trino
     depends_on:

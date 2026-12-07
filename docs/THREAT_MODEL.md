@@ -62,8 +62,15 @@ purpose but never bind one), agent-supplied arguments, anything arriving over th
 
 ## 4. Out of scope (from the PRD)
 
-- Prompt-injection detection and content inspection.
-- Behaviour scoring or anomaly detection.
+> **Approved scope update (`docs/CONTRACTS.md §9.1`):** Deterministic runtime
+> behavior controls (per-run/workflow/tool/operation/mandate budgets, `active_hours_utc`
+> schedule windows, automatic boundary-local containment, and control-plane mandate
+> escalation) and offline statistical baseline alerting/deviation detection
+> (`docs/CONTRACTS.md §9`) are now in scope. Full behavior-control threat rows will be
+> added in Phase 3 (Ticket `3K`, `docs/BEHAVIOR_IMPLEMENTATION_PLAN.md`).
+
+- Prompt-injection detection and LLM/content inspection.
+- ML/classifier-based behavioral scoring.
 - Exhaustive discovery of every agent and route.
 - Attribution behind indistinguishable shared credentials (warpy marks such routes
   `unknown` and helps retire them; it cannot attribute them).

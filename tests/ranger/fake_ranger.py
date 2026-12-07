@@ -79,6 +79,12 @@ class FakeRanger:
             if body["type"] not in self.servicedefs:
                 raise HTTPException(400, f"service type {body['type']} unknown")
             self.services[body["name"]] = {**body, "id": len(self.services) + 1}
+            if body["type"] == "trino" and body["configs"].get("create.default.policy.per.hierarchy") != "false":
+                self.policies[self.next_id] = {
+                    "id": self.next_id, "name": "all - queryid", "service": body["name"], "policyType": 0,
+                    "resources": {"queryid": {"values": ["*"], "isExcludes": False, "isRecursive": False}},
+                }
+                self.next_id += 1
             return self.services[body["name"]]
 
         def not_found(name: str) -> HTTPException:

@@ -77,7 +77,7 @@ Each of these has a distinct ID.
    The decision is bound to the canonical arguments, the resource, the recipient and the restrictions. An explicit deny, or a restriction that can't be enforced, stops dispatch.
 2. **Delegation only narrows.** The parent needs permission to delegate. The child gets the parent's remaining scope and lifetime or less, plus an audience-bound credential. Depth, number of active descendants and total work are capped. Two callers can't pool grants through one specialist.
 3. **Revocation cascades** to all descendants, and every protected boundary enforces it. Queued work is re-authorized when it executes.
-4. **Fail closed.** When no current trusted verdict is available, the answer is deny. A local evaluator may keep going only within a bounded *freshness lease*. Recovery never restores a revoked grant.
+4. **Fail closed.** When no current trusted verdict is available, the answer is deny. A boundary may use replicated grant state only within a bounded *freshness lease*. Recovery never restores a revoked grant.
 5. **Evidence is unsampled.** The enforcement boundary writes a decision record durably before dispatching a tool call or executing a protected read. Track denied, allowed, dispatched, confirmed, failed, and outcome unknown. Link a tool decision, its data decisions, and downstream receipts by operation IDs. Missing receipts stay visible.
 6. **Coverage is honest.** Each route and operation is marked *enforced*, *observable* or *unknown*. A connector that lacks a control downgrades coverage. Policy that requires a missing control blocks the operation.
 
@@ -97,10 +97,10 @@ Prompt-injection detection, behavior scoring, exhaustive discovery, attribution 
 | # | Decision | Rationale |
 |---|---|---|
 | D1 | **Ranger holds standing policy. warpy holds per-task grants.** | Ranger is excellent at "who or what may do which action on which resource, under which conditions", and at row filters and masks. Its policies and userstore reach plugins by **polling**, so it must never be the revocation path. Grants are dynamic, short-lived and tree-shaped, so they live in warpy's grant service with a push stream. |
-| D2 | **Ranger is the preferred standing policy engine for both layers.** Evaluate its PDP for tools and its built-in Trino plugin for data. The data boundary also needs a gate that verifies the exact read and its grant. | One Ranger Admin can publish standing policy to both components. Verify which version each component has activated. Phase 0 keeps the tool engine bake-off and requires a separate proof of grant isolation at the data boundary before selecting the integration. |
-| D3 | **Policy as code.** Compile `governance.yaml` (purposes, tools, data mappings, mandates, high-risk actions) to the selected tool and data policies. Stamp both outputs with the bundle version. | `warpy plan` shows the proposed changes and `warpy apply` publishes an approved bundle. Correlate versions across boundaries and test for drift. |
+| D2 | **Ranger is the standing policy engine for both layers.** Use its PDP for tools and delegation and its native Trino plugin for data. Warpy verifies the exact read and its grant before submitting the Trino query. | One Ranger Admin publishes to both components. Require each enforcing component to verify the active revision. |
+| D3 | **Policy as code.** Compile `governance.yaml` (purposes, tools, data mappings, mandates, high-risk actions) to the selected tool and data policies. Stamp both outputs with the bundle version. | `warpy plan` shows the proposed changes. `warpy apply` proposes a bundle and `warpy approve` publishes and verifies it before activation. Correlate versions across boundaries and test for drift. |
 | D4 | **warpy is its own token issuer** (RFC 8693 token exchange, ES256 JWTs with `act` chains). Keycloak (or Okta, Google, Entra) only authenticates humans. | The PRD requires the issuer to keep grant relationships for cascading revocation. Keycloak's delegation support is still preview (26.8) and doesn't track grant trees. |
-| D5 | **The gateway adapter is a plugin for an existing Python MCP gateway** (IBM ContextForge, Apache-2.0). The enforcement logic lives in a gateway-agnostic library, `warpy-enforce`. | The PRD ships "one gateway enforcement adapter", not a gateway. Later adapters (Envoy `ext_authz`, agentgateway) call the same core over HTTP. **Fallback:** if Spike S3 fails, build a lean proxy on the official MCP Python SDK. |
+| D5 | **The gateway adapter is a small Python MCP gateway.** Enforcement logic lives in `warpy.enforce`. | The pilot needs one tool gateway with pre-dispatch authorization and operation credentials. |
 | D6 | **Revocation path uses a durable Postgres commit, an ordered change stream, and a replica at each boundary that uses a lease.** Start with a 10 s lease candidate. The data boundary must recheck the presented grant and its ancestors for each new read. | The release gate is a measured maximum of 30 s for every managed boundary, including under partition. Warpy owns grant revocation and measures policy, rights, and purpose freshness independently of Ranger polling. |
 | D7 | **Two Warpy components.** `warpy-control` owns the registry, purposes, grant issuer, mandates, evidence, and API. The Python `warpy-enforce` library runs at the tool gateway and in the reference data service. Use one Postgres instance for Warpy state. | The components can share a deployment while preserving their trust boundaries. The signing key moves to KMS or Vault Transit later. |
 | D8 | **Workload identity in v1 is `private_key_jwt` per deployment**, behind a pluggable attestor interface. A Kubernetes service-account token attestor comes next, then SPIFFE. | Works in docker compose and Kubernetes with no extra infrastructure. |
@@ -133,7 +133,7 @@ Prompt-injection detection, behavior scoring, exhaustive discovery, attribution 
  └──────┬─────────────────────────────────────────▲──────────────────────┘
   stream + heartbeat (lease)             decision records · receipts · events
         ▼                                          │
- ┌──── MCP gateway: ContextForge + warpy-enforce plugin ─────────────────┐
+ ┌──── MCP gateway: warpy.enforce ─────────────────┐
  │ verify JWT → replica: grant chain/deployment/subject → canonical args │
  │ → scope check → standing policy → approval? → DURABLE TOOL DECISION │
  │ → exchange for operation-bound tool credential → dispatch           │
@@ -141,7 +141,7 @@ Prompt-injection detection, behavior scoring, exhaustive discovery, attribution 
         ▼
  Claims MCP server ── structured read + delegated credential ──► Claims data service
     verify parent call and exact grant → decide scoped read → DURABLE READ DECISION
-        └─ operation-bound backend identity ─► private Trino + Ranger (candidate)
+        └─ operation-bound backend identity ─► private Trino with native Ranger
                                                grant-specific rows + purpose masks
                                                ─► Postgres claims DB
                                                ─► receipts linked by read operation ID
@@ -192,12 +192,12 @@ Target: p95 ≤ 50 ms added per protected action. Benchmark the complete tool an
 3. **Bind the permitted read to the backend.** Write the decision durably, then submit the approved parameterized query using backend authority mapped to that grant and read operation. Enforce the row filters and column masks where the data is read. Bind query execution, pooled sessions, and result reuse to the same authority. The data service holds the backend credential and submits queries through the protected route.
 4. **Report the outcome.** Link the backend query ID and receipt to the read decision and parent tool operation. Report confirmed rows only when the backend supplies that evidence.
 
-### Trino and Ranger candidate
+### Native Ranger in Trino
 
 - Test a signed, operation-scoped Trino principal that maps one-to-one to an immutable binding of `tenant_id`, `grant_id`, and `read_operation_id`. If the authenticated identity reaches row-policy evaluation without collapsing or allowing impersonation, use that binding to select the exact row scope and check that the grant chain is still valid. Block access to governance tables and alternate catalogs or routes that could bypass the restriction. [Trino JWT authentication](https://trino.io/docs/current/security/jwt.html) · [Trino user mapping](https://trino.io/docs/current/security/user-mapping.html)
 - Prove that the plugin can apply the required standing policy and masks to this identity. Claim review masks claimant contact fields. Quality sampling de-identifies cases and denies identifiable attachments. Prove that a standing policy update cannot silently remove required restrictions. [Trino Ranger access control](https://trino.io/docs/current/security/ranger-access-control.html)
 - Publish and verify the activated policy bundle at each enforcing boundary. A backend dataset is eligible for protected reads only when its target can enforce the grant-specific scope and required masks. Block a read until the target acknowledges those restrictions.
-- If the Trino candidate fails, evaluate a governed data adapter with backend-enforced row and column restrictions against the same tests. The Phase 0 decision must name a passing data enforcement path before Phase 3 can start. Gate coverage and release on that path.
+- If the signed identity or a required restriction cannot be verified, keep the affected data route closed.
 - At cutover, disable the old shared credential, terminate or constrain its existing sessions, and close equivalent direct routes. `warpy cutover verify` must prove rejection on every enumerated route.
 
 ---
@@ -225,7 +225,7 @@ Target: p95 ≤ 50 ms added per protected action. Benchmark the complete tool an
   - `access_log` (who read evidence)
   - Partitioned monthly so retention can be set per tenant.
   - The ingest role can only insert. Read access is restricted and logged.
-- **`gov` for the Trino candidate.** Restricted views resolve one verified backend identity to its read binding and current grant chain. Expose only the exact permitted scope to policy evaluation.
+- **Read bindings for Trino.** Restricted views resolve one verified backend identity to its read binding and current grant chain. Expose only the exact permitted scope to policy evaluation.
 
 **Formats published as versioned JSON Schemas in `docs/formats/`:** grant token claims, decision record, receipt, export bundle, and connector manifest.
 
@@ -258,34 +258,19 @@ Target: p95 ≤ 50 ms added per protected action. Benchmark the complete tool an
 
 ---
 
-## 8. Repo layout (uv workspace, Python 3.13 — the `apache-ranger` 0.0.13 client requires 3.13+)
+## 8. Repository layout
 
-```
-warpy/
-  packages/
-    warpy-core/        # domain types, grant algebra (narrowing, limits), RFC 8785 canonicalization,
-                       # JWT/JWKS utils, record schemas (Pydantic v2)
-    warpy-control/     # FastAPI: registry, purposes, grants/issuer (/oauth/token), mandates,
-                       # revocation+outbox, SSE stream, acks, SCIM, evidence ingest, operator API
-    warpy-enforce/     # decide() pipeline for both boundaries, replica+lease client, log + exporter,
-                       # PolicyEngine interface (RangerPdpEngine; CedarEngine for bake-off only)
-    warpy-contextforge/# ContextForge plugin: tool_pre_invoke → decide(); post_invoke → receipt
-    warpy-ranger/      # service-def JSON, governance.yaml compiler, Ranger admin sync, drift
-                       # checker and plugin-ack poller
-    warpy-sdk/         # GovernedRun, delegate(), MCP client token injection, cache/memory
-                       # namespacing, run events; warpy_sdk.langgraph adapter
-    warpy-cli/         # Typer: up, plan/apply/approve, routes, observe, canary, cutover,
-                       # grant ls/tree, preview, revoke, suspend, acks, trace, export, test, bench
-  examples/claims/     # governance.yaml, claims MCP server, data service and backend adapter,
-                       # task assertions, seed data, assistant, specialist and nightly report job
-  deploy/compose/      # docker-compose.yml + profiles (full, tools-only), Ranger/Trino configs
-  acceptance/          # pytest scenarios for PRD p8, fault injection (docker pause/network
-                       # disconnect via docker SDK), locust latency + revocation probes
-  conformance/         # connector conformance tests (5 capabilities) → published per connector
-  docs/                # formats/, ADRs, THREAT_MODEL.md, SECURITY.md, compatibility rules
-```
-
-**Libraries:** FastAPI, Pydantic v2, SQLAlchemy 2 + Alembic, psycopg 3, PyJWT[crypto] or joserfc, httpx, sse-starlette, Typer, `apache-ranger` (admin + PDP clients), `mcp`, `langgraph` + `langchain-mcp-adapters`, `rfc8785`, OpenTelemetry SDK (span links for queued work), pytest + hypothesis, Locust. **No Go anywhere.**
+| Path | Responsibility |
+|---|---|
+| `src/warpy/core` | Shared grant types, tokens, canonical digests, and evidence formats |
+| `src/warpy/control` | Registry, grant lifecycle, revocation stream, policy state, and evidence APIs |
+| `src/warpy/enforce` | MCP gateway, protected read decisions, replica leases, and durable local evidence |
+| `src/warpy/ranger` | Policy compiler, Ranger Admin publishing, and PDP client |
+| `src/warpy/reference` and `src/warpy/sdk` | Claims integration, Trino reads, and the LangGraph runtime adapter |
+| `src/warpy/cli` | Operator and reference commands |
+| `deploy/compose` | Ranger, Trino, PostgreSQL, and Keycloak service configuration |
+| `tests` and `.github/workflows` | Unit checks and live reference verification |
+| `docs` | Contracts, operator and security guides, ADRs, and published formats |
 
 ---
 
@@ -293,14 +278,14 @@ warpy/
 
 **Phase 0 — Spikes and ADRs (weeks 1–2).** These settle PRD p9's open decisions before any product code is written.
 
-- **S1:** run Ranger 2.9 Admin + PDP in compose. Register `agent-tools`. Call `authorizeMulti` with context conditions from Python and measure p95.
-- **S2:** Prove the data boundary contract on Trino + Ranger, then use the same fixtures for a fallback if necessary.
+- **S1:** run Ranger 2.9 Admin + PDP in compose. Register `agent-tools`. Call the Ranger PDP from Python with exact tool and delegation context and measure p95.
+- **S2:** Prove the data boundary contract on Trino with native Ranger policies.
   - Carry the signed, read-specific identity through JWT validation, user mapping, and policy evaluation. Confirm the effective identity cannot be selected by a request header or inherited from a pooled session.
   - Use two simultaneous same-person, same-purpose grants for disjoint cases. Demonstrate row and field enforcement at the backend, including a narrower child grant. Revoke one grant while the other stays live and repeat the probe with its original still-unexpired credential.
   - Change the target resource, fields, or destination after the tool decision and demonstrate that the read is denied. Verify alternate and direct paths reject the retired shared credential.
   - Verify policy-version activation, fail-closed behavior on stale state or unavailable checks, and linked pre-execution decisions and query receipts. Exercise cancellation separately from the decision to reject new work.
-- **S3:** ContextForge plugin. Can it block before dispatch, inject a per-call downstream header, observe the result, and how much latency does it add? If not → lean MCP-SDK proxy.
-- **S4:** engine bake-off on the shared fixtures: shared deployment, narrower child, explicit deny, changed arguments, missing context. Compare Ranger PDP with cedarpy on correctness, explanation, latency and operator burden.
+- **S3:** Verify the MCP gateway blocks before dispatch, forwards operation credentials, and records downstream results.
+- **S4:** Qualify the Ranger decisions on the shared deployment, narrower child, explicit denial, changed arguments, and missing context.
 - **ADRs:**
   - 001 tool engine
   - 002 grant-store consistency + lease
@@ -308,7 +293,7 @@ warpy/
   - 004 gateway
   - 005 evidence integrity
   - 006 grant-bound data enforcement and backend identity
-- **Exit:** select a data path that passes the S2 authorization fixtures. Assign a source, invalidation rule, and freshness bound to each required input at each boundary, including current rights, grant status, purpose version, and activated policy. Resolve remaining assumptions through measurable gates.
+- **Exit:** the native Trino path passes the S2 authorization fixtures. Assign a source, invalidation rule, and freshness bound to each required input at each boundary, including current rights, grant status, purpose version, and activated policy. Resolve remaining assumptions through measurable gates.
 
 **Phase 1 — Core + grant service (weeks 3–5).**
 
@@ -320,7 +305,7 @@ warpy/
 **Phase 2 — Enforcement + gateway (weeks 5–7).**
 
 - `decide()` pipeline: replica + lease, canonicalization, scope check, Ranger PDP, approvals, durable log + exporter, observe mode.
-- ContextForge plugin.
+- MCP gateway adapter.
 - Evidence store with hash chain and signed checkpoints.
 
 **Phase 3 — Data integration (weeks 7–9).**

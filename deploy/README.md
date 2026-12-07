@@ -27,7 +27,10 @@ are ignored by Git.
 docker compose -f deploy/compose/docker-compose.yml --profile full --profile pdp up -d
 ```
 
-- Ranger Admin listens on port 6080. Its first start runs database setup.
+- Ranger Admin listens on loopback port 6080. Its first start runs database setup.
+  The Trino policy download uses the isolated compose Admin credentials.
+  Use a dedicated authenticated policy downloader with deployment-managed
+  credentials in a shared environment.
 - The local PDP listens on loopback port 6500. Isolated development callers use
   `X-Forwarded-User: warpy`. Configure authenticated PDP access for a shared deployment.
 - Trino listens at `https://localhost:8090`. The data client needs the certificate
@@ -57,8 +60,10 @@ only service that needs access to Trino or its read credentials.
 
 Warpy registers the packaged `agent-tools` and `agent-data` service definitions
 and publishes policies to Ranger Admin. Use `RangerAdmin(..., trino_service="trino")`
-when publishing the full profile. Each managed policy revision is recorded for PDP
-verification. The Trino data boundary must verify that the native Ranger plugin
+when publishing the full profile. Newly provisioned Trino services suppress
+Ranger's permissive default policies. Existing unmanaged policies are preserved.
+An exact policy conflict stops publication and identifies the conflicting policy.
+Each managed policy revision is recorded for PDP verification. The Trino data boundary must verify that the native Ranger plugin
 returns the active bundle version from its isolated marker query. A marker without
 the policy mask is deliberately different from every normal bundle revision.
 

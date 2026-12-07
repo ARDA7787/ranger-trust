@@ -1,5 +1,18 @@
 # Warpy — open-source AI agent governance on Apache Ranger (design + build plan)
 
+## Supported integration
+
+Apache Ranger is the standing policy engine. Ranger PDP authorizes tool calls,
+delegation, and standing data eligibility. Trino's native Ranger plugin authorizes
+queries and applies row filters and masks. PostgreSQL stores grant state, read
+bindings, and claims data. Keycloak authenticates the reference users.
+
+Warpy checks the exact grant and its ancestors at both boundaries and writes the
+decision before executing. The data service issues a signed, expiring Trino user
+identity for that read. Policy rollout pauses the affected routes until Ranger
+and Trino have verified the approved revision. GitHub Actions runs the reference
+demo and acceptance suite. Hardware qualification measures the release gates.
+
 ## The decision Warpy must make
 
 > Can agent A, acting for human H, for purpose P, call tool T or read data D now?

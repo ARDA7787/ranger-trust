@@ -189,7 +189,7 @@ ever sets a revoked grant back to `active`.
 | `POST /v1/policy-bundles/{tenant}/{version}/approve` | op:approver | approver ≠ author, else `403`. Records approval for publication. |
 | `POST /v1/policy-bundles/{tenant}/pause` | op:approver | Withdraws the tenant's active bundle and emits `policy.paused` before replacing policies at Ranger. |
 | `POST /v1/policy-bundles/{tenant}/{version}/activate` | op:approver | `{"ranger_policy_versions": {"<policy ID>": <revision>}}` recorded after live verification. Activates the approved bundle, upserts purposes and mandates, revokes grants bound to retired purposes, then emits `policy.activated`. |
-| `GET /v1/policy-bundles/{tenant}/{version}` | op:viewer | The bundle requested for Ranger publication. |
+| `GET /v1/policy-bundles/{tenant}/{version}/bundle` | op:viewer | The bundle requested for Ranger publication. |
 | `GET /v1/policy-bundles/{tenant}/active` | op:viewer | the active `PolicyBundle` |
 | `GET /v1/policy-bundles/{tenant}` | op:viewer | history: version, status, author, approver, times |
 | `POST /v1/policy-bundles/{tenant}/{version}/rollback` | op:approver | Prepares an older approved bundle for Ranger publication and activation. Grant revocations remain in force. |

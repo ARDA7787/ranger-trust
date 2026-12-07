@@ -1,4 +1,4 @@
-"""The compiled policy bundle and Ranger-style policy evaluation.
+"""The compiled policy bundle and the shared Ranger request and result types.
 
 ``governance.yaml`` (written by people) is compiled by ``warpy.ranger.compiler``
 into a PolicyBundle (read by machines). warpy-control publishes the active bundle
@@ -12,9 +12,8 @@ The bundle holds:
     policies   standing policy in Ranger's model (allow/deny, users/groups, resources, conditions)
     mandates   sponsor-approved standing authority for unattended work
 
-``evaluate()`` implements the subset of Ranger semantics warpy relies on, so the
-local engine and Ranger's PDP give the same answers on the shared fixtures:
-an explicit deny wins, then any allow, otherwise deny.
+Ranger evaluates standing policies. The shared types keep policy publication
+and the runtime decisions aligned on bundle content and installed revisions.
 """
 
 from typing import Literal
@@ -22,7 +21,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from warpy.core.canonical import digest
-from warpy.core.scope import Scope, matches
+from warpy.core.scope import Scope
 
 # Ranger service names.
 TOOLS_SERVICE = "agent-tools"  # resources: tenant > server > tool; access: invoke, delegate
@@ -156,33 +155,3 @@ class AccessResult(_Model):
     policy_id: str | None = None
     policy_version: int | None = None
     reason: str
-
-
-def _policy_matches(policy: Policy, request: AccessRequest) -> bool:
-    if policy.service != request.service or request.access not in policy.access:
-        return False
-    user_ok = "*" in policy.users or request.user in policy.users
-    group_ok = "public" in policy.groups or bool(set(policy.groups) & set(request.groups))
-    if not (user_ok or group_ok):
-        return False
-    for key, patterns in policy.resources.items():
-        value = request.resource.get(key)
-        if value is None or not any(matches(p, value) for p in patterns):
-            return False
-    for key, patterns in policy.conditions.items():
-        # A missing context value never satisfies a condition (fail closed).
-        value = request.context.get(key)
-        if value is None or not any(matches(p, value) for p in patterns):
-            return False
-    return True
-
-
-def evaluate(policies: list[Policy], request: AccessRequest) -> AccessResult:
-    """Ranger semantics: explicit deny wins; otherwise any matching allow; otherwise deny."""
-    matching = [p for p in policies if _policy_matches(p, request)]
-    for policy in matching:
-        if policy.effect == "deny":
-            return AccessResult(allowed=False, policy_id=policy.id, reason=f"denied by policy {policy.name!r}")
-    for policy in matching:
-        return AccessResult(allowed=True, policy_id=policy.id, reason=f"allowed by policy {policy.name!r}")
-    return AccessResult(allowed=False, reason="no policy allows this request")

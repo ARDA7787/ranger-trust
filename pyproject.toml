@@ -42,7 +42,7 @@ packages = ["src/warpy"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+addopts = '-q -m "not docker"'
 markers = [
     "acceptance: end-to-end PRD scenarios that start the full local stack",
     "docker: tests that need the docker compose stack (Ranger, Trino, Keycloak)",

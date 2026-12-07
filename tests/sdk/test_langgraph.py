@@ -3,10 +3,12 @@
 from typing import TypedDict
 
 import pytest
+from langgraph._internal._retry import default_retry_on
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import RetryPolicy
 
-from warpy.sdk import ToolDenied
+from warpy.sdk import ToolDenied, ToolError
 from warpy.sdk.langgraph import checkpoint_config, governed_tool
 
 
@@ -103,3 +105,78 @@ def test_resumed_tool_call_is_reauthorized() -> None:
     run.revoked = True  # revoked while the work was queued
     with pytest.raises(ToolDenied):
         graph.invoke(None, config)
+
+
+def test_default_retry_on_treats_tool_denied_and_tool_error_as_retryable() -> None:
+    # ToolDenied subclasses ToolError(Exception), which is absent from default_retry_on's non-retryable tuple.
+    assert default_retry_on(ToolDenied("behavior_limit", "op_1", None, "limit")) is True
+    assert default_retry_on(ToolError("upstream failure")) is True
+
+
+def test_compiled_graph_retry_policy_characterization() -> None:
+    def run_attempts(retry_policy: RetryPolicy | None) -> int:
+        attempts = 0
+
+        def call_node(state: State) -> State:
+            nonlocal attempts
+            attempts += 1
+            raise ToolDenied("behavior_limit", f"op_{attempts}", None, "limit reached")
+
+        builder = StateGraph(State)
+        builder.add_node("call", call_node, retry_policy=retry_policy)
+        builder.add_edge(START, "call")
+        builder.add_edge("call", END)
+        with pytest.raises(ToolDenied, match="behavior_limit"):
+            builder.compile().invoke({"case_id": "C-184"})
+        return attempts
+
+    assert run_attempts(None) == 1
+    assert run_attempts(RetryPolicy(initial_interval=0.0, max_attempts=3, jitter=False)) == 3
+    assert (
+        run_attempts(
+            RetryPolicy(
+                initial_interval=0.0,
+                max_attempts=3,
+                jitter=False,
+                retry_on=lambda exc: not isinstance(exc, ToolDenied) and default_retry_on(exc),
+            )
+        )
+        == 1
+    )
+
+
+def test_resuming_after_tool_denied_exception_rechecks_failed_node() -> None:
+    run = FakeRun("grt_a")
+    fetch_attempts = 0
+    send_attempts = 0
+
+    def fetch(state: State) -> State:
+        nonlocal fetch_attempts
+        fetch_attempts += 1
+        claim = run.call_tool("claims/get_claim", {"case_id": state["case_id"]})
+        run.revoked = True
+        return {"claim": claim}
+
+    def send(state: State) -> State:
+        nonlocal send_attempts
+        send_attempts += 1
+        run.call_tool("claims/send_summary", {"case_id": state["case_id"]})
+        return {"sent": True}
+
+    builder = StateGraph(State)
+    builder.add_node("fetch", fetch)
+    builder.add_node("send", send)
+    builder.add_edge(START, "fetch")
+    builder.add_edge("fetch", "send")
+    builder.add_edge("send", END)
+
+    graph = builder.compile(checkpointer=InMemorySaver())
+    config = checkpoint_config(run, "t-exc")
+    with pytest.raises(ToolDenied):
+        graph.invoke({"case_id": "C-184"}, config)
+    assert graph.get_state(config).next == ("send",)
+    with pytest.raises(ToolDenied):
+        graph.invoke(None, config)
+    assert fetch_attempts == 1
+    assert send_attempts == 2
+    assert run.calls == [("claims/get_claim", {"case_id": "C-184"})]

@@ -209,6 +209,62 @@ def test_data_boundary_deny_inside_tool_result_raises_tool_denied() -> None:
     assert denied.value.operation_id == "op_x"
 
 
+@pytest.mark.parametrize(
+    ("gateway_reply", "expected_op_id"),
+    [
+        (
+            {
+                "error": {
+                    "code": -32003,
+                    "message": "warpy denied: behavior_limit",
+                    "data": {
+                        "operation_id": "op_gw",
+                        "reason": "behavior_limit",
+                        "detail": "calls per minute limit exceeded",
+                    },
+                }
+            },
+            "op_gw",
+        ),
+        (
+            {
+                "result": {
+                    "isError": True,
+                    "content": [{"type": "text", "text": "data read denied: behavior_limit"}],
+                    "structuredContent": {
+                        "error": "denied",
+                        "reason": "behavior_limit",
+                        "detail": "calls per minute limit exceeded",
+                    },
+                }
+            },
+            "op_caller",
+        ),
+    ],
+)
+def test_arbitrary_deny_reason_propagates_as_tool_denied(gateway_reply: dict, expected_op_id: str) -> None:
+    app, _ = make_fake(gateway_reply)
+    with pytest.raises(ToolDenied) as denied:
+        start_run(app).call_tool("claims/get_claim", {"case_id": "C-184"}, operation_id="op_caller")
+    assert isinstance(denied.value, ToolError)
+    assert denied.value.reason == "behavior_limit"
+    assert denied.value.operation_id == expected_op_id
+    assert denied.value.op_hash is None
+    assert denied.value.detail == "calls per minute limit exceeded"
+
+
+def test_non_denied_mcp_error_result_raises_tool_error_not_denied() -> None:
+    result = {
+        "isError": True,
+        "content": [{"type": "text", "text": "upstream validation failed"}],
+        "structuredContent": {"error": "failed", "reason": "amount_too_high", "detail": "too high"},
+    }
+    app, _ = make_fake({"result": result})
+    with pytest.raises(ToolError, match="upstream validation failed") as error:
+        start_run(app).call_tool("claims/approve_payment", {"case_id": "C-184", "amount": 99999})
+    assert not isinstance(error.value, ToolDenied)
+
+
 def test_bad_tool_name_is_rejected_locally() -> None:
     app, _ = make_fake()
     with pytest.raises(ValueError):

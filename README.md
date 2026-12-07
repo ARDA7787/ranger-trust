@@ -7,9 +7,9 @@ Warpy answers one question for every protected tool call and data read:
 > Can agent A, acting for human H, for purpose P, call tool T or read data D **now**?
 
 It replaces one shared agent credential with per-task **grants** that you can revoke
-one at a time. Revocation cascades to delegated child agents within 30 s. Grants are
-enforced at the tool gateway **and** at the data boundary, and every decision is
-written, before anything runs, to an unsampled, hash-chained evidence trail.
+one at a time. Revocation cascades to delegated child agents. Warpy checks grants
+at the tool gateway and the data boundary, and records decisions before execution.
+The pilot targets a 30-second worst-case revocation time across both boundaries.
 
 ## The story in six lines
 
@@ -35,23 +35,30 @@ written, before anything runs, to an unsampled, hash-chained evidence trail.
         ▼                                                       │
  Claims MCP server :8702 ──operation credential──► Claims data service :8703 (data boundary)
                                                      verify exact read + grant → DURABLE DECISION
-                                                     → row filter + masks in SQL → receipt
+                                                     → Trino with native Ranger row filters and masks
+                                                     → receipt with the Trino query ID
  Decisions, outcomes and receipts from both boundaries flow back to control's evidence store.
 ```
 
 Details: [WARPY_PLAN.md](WARPY_PLAN.md) (design and why) and
 [docs/CONTRACTS.md](docs/CONTRACTS.md) (exact APIs, tokens, events, reason codes).
 
-## Quickstart
+## Run the reference stack
+
+Run the reference contract and demo checks in GitHub Actions. Full qualification uses
+the Ranger, Trino, and PostgreSQL services in the [deployment guide](deploy/README.md).
+
+With those services configured, install the locked dependencies and start Warpy:
 
 ```bash
-uv sync
-uv run warpy up        # local reference stack, Maya/Dev/scheduler scenario seeded; Ctrl+C stops it
-uv run warpy demo      # in another terminal (or alone): runs the whole story in a temp dir
+uv sync --locked --extra postgres
+uv run warpy up --dir .warpy
 ```
 
-`warpy up` prints every component URL and the local dev operator tokens. No Docker
-needed; Ranger, Trino and Keycloak run only in the optional compose stack (`deploy/compose`).
+Warpy requires the Ranger Admin and PDP URLs, Trino URL, database URLs, and the
+files for the Trino signing key and trusted CA. The [operator guide](docs/OPERATOR_GUIDE.md#7-change-policy)
+lists the environment variables. The demo uses a fresh reference stack and
+returns an error when any required outcome differs from the scenario.
 
 ## CLI cheat sheet
 
@@ -64,7 +71,7 @@ suspend, author to propose, approver to approve.
 |---|---|
 | Start / demo | `warpy up [--dir .warpy] [--ports default]` · `warpy demo` |
 | Policy as code | `warpy plan [governance.yaml]` · `warpy apply [file]` · `warpy approve <version>` · `warpy bundles` · `warpy rollback <version>` |
-| Ranger | `warpy ranger sync` · `warpy ranger drift` (`--ranger-url --ranger-user --ranger-password`) |
+| Ranger | `warpy ranger sync` · `warpy ranger drift` |
 | Grants | `warpy grant ls [--subject --status --deployment]` · `warpy grant tree <grant_id>` |
 | Blast radius (dry run) | `warpy preview revoke <grant_id>` · `warpy preview suspend <deployment_id>` |
 | Revoke / withdraw | `warpy revoke <grant_id> --reason "..."` · `warpy withdraw <principal> [--purpose --resource]` |
@@ -74,7 +81,7 @@ suspend, author to propose, approver to approve.
 | Evidence | `warpy trace <operation_id>` · `warpy export [--out file]` · `warpy evidence verify` · `warpy evidence checkpoint` |
 | Registry | `warpy deployments` · `warpy boundaries` · `warpy sightings` |
 | Migration | `warpy routes map` · `warpy routes add ...` · `warpy observe report` · `warpy cutover verify --key <shared key>` |
-| Tests | `warpy test acceptance` · `warpy bench` |
+| Acceptance | `warpy test acceptance` from the repository root |
 
 Day-2 operations: [docs/OPERATOR_GUIDE.md](docs/OPERATOR_GUIDE.md).
 
@@ -92,18 +99,14 @@ Day-2 operations: [docs/OPERATOR_GUIDE.md](docs/OPERATOR_GUIDE.md).
 
 Contributing: read [AGENTS.md](AGENTS.md) (ownership, branches, simple-code rules) first.
 
-## Status and honest limits
+## Release status
 
-- **Pre-release.** Components are built in parallel on `agent/*` branches and merged into
-  `dev`. The CLI is tested offline against a fake control plane; end-to-end acceptance
-  tests and benchmarks come next, so the 50 ms p95 and 30 s revocation targets are
-  **not yet measured**.
-- The default local stack uses SQLite and a local policy engine. Ranger PDP, Trino and
-  Keycloak are optional containers; their integration is still being proven (WARPY_PLAN §9, Phase 0).
-- Dev keys are generated at start-up and dev operator tokens are public: `warpy up` is for
-  evaluation only, never production.
-- Out of scope (as in the PRD): prompt-injection detection, behaviour scoring, exhaustive
-  discovery, attribution behind indistinguishable shared credentials, and guaranteed
-  cancellation of external actions that already committed. See [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
+Warpy is pre-release. The live Ranger and Trino verification and the 50 ms p95
+latency and 30 s worst-case revocation measurements are pending. The pilot release
+gate is an independent deployment that retires a shared production credential,
+shows selective revocation, and reconstructs the result from its evidence.
+
+`warpy up` uses public fixture operator tokens and synthetic claims data. The
+[threat model](docs/THREAT_MODEL.md) describes the trust boundaries.
 
 License: Apache-2.0.

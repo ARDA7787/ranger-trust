@@ -2,9 +2,7 @@
 
 Why one explicit map: this file doubles as the CLI's table of contents. Every
 command is a plain function in a *_commands module; here we only attach them to
-the right group. Modules that need other areas (control, stack, ranger) import
-them inside the command function, so `warpy --help` works even when those parts
-are missing or broken.
+the right group. Commands load service clients and deployment settings when they run.
 """
 
 import typer
@@ -50,7 +48,7 @@ def group(name: str, help_text: str) -> typer.Typer:
     return sub
 
 
-# Wrapper commands forward unknown arguments (e.g. `-k revoke`) to pytest / bench.
+# Acceptance forwards test selection arguments such as -k revoke to pytest.
 PASS_THROUGH = {"allow_extra_args": True, "ignore_unknown_options": True}
 
 # ----- local stack -----
@@ -58,7 +56,6 @@ app.command("up")(stack.up)
 app.command("demo")(stack.demo)
 test_group = group("test", "Run test suites.")
 test_group.command("acceptance", context_settings=PASS_THROUGH)(stack.acceptance)
-app.command("bench", context_settings=PASS_THROUGH)(stack.bench)
 
 # ----- policy as code -----
 app.command("plan")(policy.plan)
@@ -66,7 +63,7 @@ app.command("apply")(policy.apply)
 app.command("approve")(policy.approve)
 app.command("bundles")(policy.bundles)
 app.command("rollback")(policy.rollback)
-ranger_group = group("ranger", "Publish the active bundle to Apache Ranger and check drift.")
+ranger_group = group("ranger", "Republish the approved policy and check Ranger drift.")
 ranger_group.command("sync")(policy.ranger_sync)
 ranger_group.command("drift")(policy.ranger_drift)
 

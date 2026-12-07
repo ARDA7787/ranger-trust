@@ -19,7 +19,7 @@ ACTIVE = PolicyBundle(tenant="acme", version="v1")
 @pytest.fixture
 def fake_ranger(monkeypatch):
     """Fake warpy.ranger.compiler and warpy.ranger.admin; records what was called."""
-    calls = SimpleNamespace(applied=[], drift_result=[], diffed=[])
+    calls = SimpleNamespace(drift_result=[], diffed=[])
 
     compiler = types.ModuleType("warpy.ranger.compiler")
     compiler.load_governance = lambda path: {"tenant": "acme", "path": str(path)}
@@ -37,12 +37,9 @@ def fake_ranger(monkeypatch):
         pass
 
     class RangerAdmin:
-        def __init__(self, url, username, password):
+        def __init__(self, url, username, password, *, trino_service):
+            assert trino_service == "trino"
             calls.login = (url, username, password)
-
-        def apply(self, bundle):
-            calls.applied.append(bundle.version)
-            return {"agent-tools": ["created warpy-acme-1"], "agent-data": []}
 
         def drift(self, bundle):
             if calls.drift_result == "error":
@@ -95,34 +92,60 @@ def test_apply_proposes_with_author_token(fake, fake_ranger, run_cli, tmp_path):
     assert "approve v7" in result.stdout
 
 
-def test_approve_bundles_and_rollback(fake, run_cli):
-    fake.respond("POST", "/v1/policy-bundles/acme/v7/approve", {"version": "v7", "status": "active"})
-    fake.respond("POST", "/v1/policy-bundles/acme/v1/rollback", {"version": "v1", "status": "active"})
+@pytest.fixture
+def publication(monkeypatch):
+    calls = []
+    stack_module = types.ModuleType("warpy.stack")
+
+    def publish_bundle(control_url, token, bundle, *, mode):
+        calls.append((control_url, token, bundle.tenant, bundle.version, mode))
+        return {"status": "active", "version": bundle.version}
+
+    stack_module.publish_bundle = publish_bundle
+    monkeypatch.setitem(sys.modules, "warpy.stack", stack_module)
+    return calls
+
+
+def test_approve_bundles_and_rollback(fake, publication, run_cli):
+    fake.respond("GET", "/v1/policy-bundles/acme/v7/bundle", ACTIVE.model_copy(update={"version": "v7"}).model_dump(mode="json"))
+    fake.respond("GET", "/v1/policy-bundles/acme/v1/bundle", ACTIVE.model_dump(mode="json"))
     fake.respond("GET", "/v1/policy-bundles/acme", [
         {"version": "v1", "status": "superseded", "author": "alice", "approver": "bob", "proposed_at": 1.0, "approved_at": 2.0, "activated_at": 2.0},
         {"version": "v7", "status": "active", "author": "alice", "approver": "bob", "proposed_at": 3.0, "approved_at": 4.0, "activated_at": 4.0},
     ])
     assert run_cli("approve", "v7").exit_code == 0
-    assert fake.last("POST", "/v1/policy-bundles/acme/v7/approve").headers["authorization"] == "Bearer dev-approver"
+    assert fake.last("GET", "/v1/policy-bundles/acme/v7/bundle").headers["authorization"] == "Bearer dev-approver"
     result = run_cli("bundles")
     assert result.exit_code == 0 and "superseded" in result.stdout and "bob" in result.stdout
     assert run_cli("rollback", "v1").exit_code == 0
-    assert fake.last("POST", "/v1/policy-bundles/acme/v1/rollback").headers["authorization"] == "Bearer dev-approver"
+    assert [call[1:] for call in publication] == [
+        ("dev-approver", "acme", "v7", "approve"),
+        ("dev-approver", "acme", "v1", "rollback"),
+    ]
 
 
-def test_approve_by_author_shows_server_refusal(fake, run_cli):
-    fake.respond("POST", "/v1/policy-bundles/acme/v7/approve", {"detail": "approver must differ from author"}, status=403)
+def test_approve_propagates_control_refusal(fake, publication, run_cli):
+    fake.respond("GET", "/v1/policy-bundles/acme/v7/bundle", {"detail": "permission denied"}, status=403)
     result = run_cli("--token", "dev-author", "approve", "v7")
-    assert result.exit_code == 1 and "approver must differ from author" in result.stderr
+    assert result.exit_code == 1 and "permission denied" in result.stderr
+    assert publication == []
 
 
-def test_ranger_sync_publishes_active_bundle(fake, fake_ranger, run_cli):
+def test_ranger_sync_publishes_active_bundle(fake, publication, run_cli):
     fake.respond("GET", "/v1/policy-bundles/acme/active", ACTIVE.model_dump(mode="json"))
-    result = run_cli("ranger", "sync", "--ranger-url", "http://ranger:6080", "--ranger-password", "pw")
+    fake.respond("GET", "/v1/policy-bundles/acme/v1/bundle", ACTIVE.model_dump(mode="json"))
+    result = run_cli("ranger", "sync")
     assert result.exit_code == 0, result.output
-    assert fake_ranger.applied == ["v1"]
-    assert fake_ranger.login == ("http://ranger:6080", "admin", "pw")
-    assert "agent-tools: 1 change(s)" in result.stdout
+    assert publication[0][1:] == ("dev-approver", "acme", "v1", "sync")
+    assert "republished and verified bundle v1" in result.stdout
+
+
+def test_ranger_sync_can_resume_paused_revision(fake, publication, run_cli):
+    fake.respond("GET", "/v1/policy-bundles/acme", [{"version": "v1", "status": "paused", "activated_at": 1}])
+    fake.respond("GET", "/v1/policy-bundles/acme/v1/bundle", ACTIVE.model_dump(mode="json"))
+    result = run_cli("ranger", "sync")
+    assert result.exit_code == 0, result.output
+    assert publication[0][1:] == ("dev-approver", "acme", "v1", "sync")
 
 
 def test_ranger_drift_exit_codes(fake, fake_ranger, run_cli):
@@ -136,9 +159,10 @@ def test_ranger_drift_exit_codes(fake, fake_ranger, run_cli):
     assert result.exit_code == 1 and "401 Unauthorized" in result.stderr
 
 
-def test_ranger_sync_needs_an_active_bundle(fake, fake_ranger, run_cli):
+def test_ranger_sync_needs_a_publishable_bundle(fake, run_cli):
+    fake.respond("GET", "/v1/policy-bundles/acme", [])
     result = run_cli("ranger", "sync")
-    assert result.exit_code == 1 and "no active bundle" in result.stderr
+    assert result.exit_code == 1 and "no active or paused bundle" in result.stderr
 
 
 # ----- stack -----
@@ -164,21 +188,18 @@ def fake_stack(monkeypatch):
         return started[-1]
 
     stack_module.start_stack = start_stack
+    stack_module.DEFAULT_PORTS = {"control": 8700, "gateway": 8701, "mcp": 8702, "data": 8703, "business": 8704}
     monkeypatch.setitem(sys.modules, "warpy.stack", stack_module)
     return started
 
 
-def test_parse_ports():
-    assert stack_commands.parse_ports("free") is None
-    assert stack_commands.parse_ports("default") == stack_commands.STANDARD_PORTS
-    overridden = stack_commands.parse_ports("control=9700, gateway=9701")
-    assert overridden == {**stack_commands.STANDARD_PORTS, "control": 9700, "gateway": 9701}
-
-
-def test_standard_ports_match_the_stack():
+def test_parse_ports(fake_stack):
     from warpy.stack import DEFAULT_PORTS
 
-    assert stack_commands.STANDARD_PORTS == DEFAULT_PORTS
+    assert stack_commands.parse_ports("free") is None
+    assert stack_commands.parse_ports("default") == DEFAULT_PORTS
+    overridden = stack_commands.parse_ports("control=9700, gateway=9701")
+    assert overridden == {**DEFAULT_PORTS, "control": 9700, "gateway": 9701}
 
 
 def test_up_prints_urls_and_tokens_and_stops_on_ctrl_c(fake_stack, run_cli, tmp_path, monkeypatch):
@@ -189,7 +210,9 @@ def test_up_prints_urls_and_tokens_and_stops_on_ctrl_c(fake_stack, run_cli, tmp_
     result = run_cli("up", "--dir", str(tmp_path / "state"), "--ports", "control=9700")
     assert result.exit_code == 0, result.output
     assert "http://127.0.0.1:8700" in result.stdout and "dev-author" in result.stdout
-    assert fake_stack[0].ports == {**stack_commands.STANDARD_PORTS, "control": 9700} and fake_stack[0].stopped
+    from warpy.stack import DEFAULT_PORTS
+
+    assert fake_stack[0].ports == {**DEFAULT_PORTS, "control": 9700} and fake_stack[0].stopped
 
 
 def test_up_rejects_bad_ports(fake_stack, run_cli):
@@ -201,25 +224,29 @@ def test_up_rejects_bad_ports(fake_stack, run_cli):
 def test_demo_runs_and_always_stops_the_stack(fake_stack, run_cli, monkeypatch):
     demo_module = types.ModuleType("warpy.reference.claims.demo")
     seen = []
-    demo_module.run_demo = lambda stack: seen.append(stack)
+    steps = []
+    demo_module.run_demo = lambda stack: seen.append(stack) or steps
+    demo_module.demo_failures = lambda steps: steps
     monkeypatch.setitem(sys.modules, "warpy.reference.claims.demo", demo_module)
     result = run_cli("demo")
     assert result.exit_code == 0, result.output
     assert seen == [fake_stack[0]] and fake_stack[0].stopped
 
-    demo_module.run_demo = lambda stack: False
-    assert run_cli("demo").exit_code == 1
+    steps.append("withdraw.queued succeeded after revocation")
+    result = run_cli("demo")
+    assert result.exit_code == 1 and steps[0] in result.stderr
+    assert fake_stack[-1].stopped
 
 
-def test_test_acceptance_and_bench_wrap_subprocess(run_cli, tmp_path, monkeypatch):
+def test_acceptance_wraps_reference_suite(run_cli, tmp_path, monkeypatch):
     commands = []
-    monkeypatch.setattr(stack_commands.subprocess, "run", lambda cmd: commands.append(cmd) or SimpleNamespace(returncode=3))
+    monkeypatch.setattr(
+        stack_commands.subprocess, "run",
+        lambda command, **kwargs: commands.append(command) or SimpleNamespace(returncode=3),
+    )
     monkeypatch.chdir(tmp_path)
-    assert run_cli("test", "acceptance").exit_code == 1  # no ./acceptance yet
-    (tmp_path / "acceptance").mkdir()
-    (tmp_path / "bench").mkdir()
+    assert run_cli("test", "acceptance").exit_code == 1
+    (tmp_path / "tests/reference").mkdir(parents=True)
     result = run_cli("test", "acceptance", "-k", "revoke")
-    assert result.exit_code == 3  # pytest's exit code is passed through
-    assert commands[0][1:] == ["-m", "pytest", "acceptance", "-m", "acceptance", "-k", "revoke"]
-    assert run_cli("bench", "--quick").exit_code == 3
-    assert commands[1][1:] == ["-m", "bench", "--quick"]
+    assert result.exit_code == 3
+    assert commands[0][1:] == ["-m", "pytest", "tests/reference", "-m", "acceptance", "-k", "revoke"]

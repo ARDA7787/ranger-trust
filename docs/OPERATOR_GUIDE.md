@@ -119,15 +119,36 @@ warpy; a later `verify` then proves nothing before the checkpoint changed.
 
 ## 7. Change policy
 
+Publication uses the configured Ranger Admin, Ranger PDP, and native Trino
+services. Configure the operator shell with the deployment values:
+
+| Variable | Value |
+|---|---|
+| `WARPY_RANGER_URL` | Ranger Admin base URL |
+| `WARPY_RANGER_PDP_URL` | Ranger PDP base URL |
+| `WARPY_RANGER_USER`, `WARPY_RANGER_PASSWORD` | Ranger Admin credentials |
+| `WARPY_TRINO_URL` | Trino HTTPS URL |
+| `WARPY_TRINO_SIGNING_KEY_FILE` | Path to the dedicated Trino JWT signing key |
+| `WARPY_TRINO_CA_FILE` | Path to the CA used to verify Trino |
+| `WARPY_DATABASE_URL`, `WARPY_CLAIMS_DATABASE_URL` | PostgreSQL connection URLs for the reference stack |
+
 ```bash
-warpy plan governance.yaml                   # readable diff against the active bundle; changes nothing
-warpy apply governance.yaml                  # author: propose (not active yet)
-warpy approve v8                             # approver (a different person): activate
-warpy boundaries                             # POLICY VERSIONS shows each boundary activated v8
-warpy ranger sync && warpy ranger drift      # publish to Ranger, then confirm no drift (exit 1 on drift)
-warpy bundles                                # history
-warpy rollback v7                            # approver: re-activate v7; grants are not touched
+warpy plan governance.yaml
+warpy apply governance.yaml
+warpy approve v8
+warpy boundaries
+warpy ranger drift
+warpy bundles
+warpy rollback v7
 ```
+
+A separate operator approves the proposed bundle. Publication pauses protected
+operations, applies the approved revision in Ranger, checks the loaded PDP and
+Trino policies, and activates the bundle. A failed check leaves the protected
+routes paused. Fix the reported deployment problem and retry publication.
+`warpy ranger sync` republishes the approved revision using the same checks.
+Use `warpy boundaries` to verify the activated version after publication.
+Grant revocations persist through rollback.
 
 ## 8. Migrate off the shared credential
 

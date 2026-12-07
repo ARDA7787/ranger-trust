@@ -1,46 +1,97 @@
-"""The narrated PRD reference scenario: ``run_demo(stack)``.
+"""Run the claims scenario and report whether the observed outcomes match the PRD."""
 
-Maya and Dev share one claims-assistant deployment; Maya's run delegates to a
-document specialist; a nightly job runs under a department mandate. Then:
+from __future__ import annotations
 
-* Maya withdraws her delegation: her fresh call, her queued call and her
-  specialist are rejected, while Dev and the nightly job keep working;
-* the same claim shows different masks for claim review and quality sampling;
-* a high-risk payment approval needs a human approval bound to that exact call;
-* the deployment is compromised: the operator suspends it and every run on it stops;
-* finally, one operation is traced across the tool and data boundaries.
-
-Each step prints one plain line (``✔`` allowed / ``✘`` denied: reason) and is
-returned as a ``Step`` so the end-to-end test can assert on the outcomes.
-"""
-
-import time
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
+import httpx
 from langgraph.checkpoint.memory import InMemorySaver
 
-from warpy.reference.claims.agents import ClaimsAssistant, run_nightly_quality
+from warpy.reference.claims.agents import (
+    ASSISTANT_DEPLOYMENT,
+    READER_DEPLOYMENT,
+    SPECIALIST_DEPLOYMENT,
+    ClaimsAssistant,
+    run_nightly_quality,
+    summary_arguments,
+)
 from warpy.sdk import GovernedRun, GrantRequestFailed, ToolDenied
 from warpy.sdk.langgraph import checkpoint_config
 
+if TYPE_CHECKING:
+    from warpy.stack import Stack
+
 TENANT = "acme"
-ASSISTANT = "dep-claims-assistant"
-SPECIALIST = "dep-doc-specialist"
-NIGHTLY = "dep-nightly-report"
 MANDATE = "mdt-nightly-quality"
+CASE = "C-184"
+SECOND_CASE = "C-185"
+DEV_CASE = "C-200"
+
+EXPECTED_OUTCOMES = {
+    "setup.dev_task_c184": (False, "not_assigned"),
+    "maya.review": (True, ""),
+    "reader.delegated": (True, ""),
+    "specialist.get_claim": (False, "out_of_scope"),
+    "reader.other_case": (False, "out_of_scope"),
+    "dev.c184": (False, "out_of_scope"),
+    "mask.claim_review": (True, ""),
+    "mask.quality": (True, ""),
+    "mask.values": (True, ""),
+    "approval.wrong_destination": (False, "out_of_scope"),
+    "policy.payout": (False, "out_of_scope"),
+    "policy.export": (False, "out_of_scope"),
+    "approval.first": (False, "approval_required"),
+    "approval.changed_arguments": (False, "approval_required"),
+    "approval.retry": (True, ""),
+    "nightly.report": (True, ""),
+    "withdraw.queued_setup": (True, ""),
+    "withdraw.fresh": (False, "grant_inactive"),
+    "withdraw.queued": (False, "grant_inactive"),
+    "withdraw.specialist": (False, "grant_inactive"),
+    "withdraw.reader": (False, "grant_inactive"),
+    "withdraw.maya_other_case": (True, ""),
+    "withdraw.dev": (True, ""),
+    "withdraw.nightly": (True, ""),
+    "suspend.maya": (False, "grant_inactive"),
+    "suspend.dev": (False, "grant_inactive"),
+    "suspend.new_run": (False, "unauthorized_client"),
+    "suspend.nightly": (False, "grant_inactive"),
+    "evidence.linked": (True, ""),
+    "cutover.legacy_before": (True, ""),
+    "cutover.legacy_after": (False, "credential_retired"),
+}
 
 
 @dataclass
 class Step:
-    key: str  # stable ID for tests, e.g. "withdraw.queued"
+    key: str
     label: str
     allowed: bool
     reason: str = ""
 
 
+def demo_failures(steps: list[Step]) -> list[str]:
+    """Report missing, duplicate, or unexpected required outcomes for CI and the CLI."""
+    observed: dict[str, tuple[bool, str]] = {}
+    failures = []
+    for step in steps:
+        if step.key in observed:
+            failures.append(f"{step.key} was reported twice")
+        observed[step.key] = (step.allowed, step.reason)
+    for key, expected in EXPECTED_OUTCOMES.items():
+        actual = observed.get(key)
+        if actual is None:
+            failures.append(f"{key} did not run")
+        elif actual != expected:
+            failures.append(f"{key}: expected {expected}, got {actual}")
+    return failures
+
+
 class Narrator:
-    """Prints step lines and remembers them."""
+    """Print and retain the outcomes that drive the acceptance checks."""
 
     def __init__(self, out: Callable[[str], None]) -> None:
         self.out = out
@@ -52,181 +103,213 @@ class Narrator:
     def note(self, text: str) -> None:
         self.out(f"     {text}")
 
-    def record(self, key: str, label: str, allowed: bool, reason: str = "", detail: str = "") -> None:
+    def record(self, key: str, label: str, allowed: bool, reason: str = "") -> None:
         self.steps.append(Step(key, label, allowed, reason))
-        if allowed:
-            self.out(f"  ✔ {label}")
-        else:
-            self.out(f"  ✘ {label}: {reason}" + (f" ({detail})" if detail else ""))
+        self.out(f"  ✔ {label}" if allowed else f"  ✘ {label}: {reason}")
 
-    def attempt(self, key: str, label: str, action: Callable[[], object]):
-        """Run ``action``; record allowed, or denied with the warpy reason. Returns its result or None."""
+    def attempt[Result](self, key: str, label: str, action: Callable[[], Result]) -> Result | None:
+        """Run a step and record its decision without losing the structured result."""
         try:
             result = action()
         except ToolDenied as denied:
-            self.record(key, label, False, denied.reason, denied.detail)
+            self.record(key, label, False, denied.reason)
             return None
         except GrantRequestFailed as failed:
-            self.record(key, label, False, failed.error, failed.description)
+            self.record(key, label, False, failed.error)
             return None
         self.record(key, label, True)
         return result
 
 
-def run_demo(stack, out: Callable[[str], None] = print) -> list[Step]:
-    """Run the reference scenario against a started ``warpy.stack.Stack``."""
-    say = Narrator(out)
-    http = stack.http
-    urls = stack.urls
-
-    def task_assertion(user: str, case_id: str) -> str:
-        response = http.post(f"{urls['business']}/tasks", json={"case_id": case_id, "purpose": "claim-review"},
-                             headers={"X-Demo-User": user})
+def _demo_identity_headers(http: httpx.Client) -> dict[str, dict[str, str]]:
+    """Authenticate the seeded CI users when the stack uses its Keycloak realm."""
+    issuer = os.environ.get("WARPY_KEYCLOAK_ISSUER", "").rstrip("/")
+    if not issuer:
+        return {user: {"X-Demo-User": user} for user in ("maya", "dev")}
+    headers = {}
+    for user in ("maya", "dev"):
+        password = os.environ.get(f"WARPY_DEMO_{user.upper()}_PASSWORD")
+        if not password:
+            raise ValueError(f"set WARPY_DEMO_{user.upper()}_PASSWORD for the seeded Keycloak user")
+        response = http.post(f"{issuer}/protocol/openid-connect/token", data={
+            "grant_type": "password", "client_id": os.environ.get("WARPY_KEYCLOAK_CLIENT_ID", "claims-system"),
+            "scope": "openid", "username": user, "password": password,
+        })
         response.raise_for_status()
-        return response.json()["task_assertion"]
+        headers[user] = {"Authorization": f"Bearer {response.json()['id_token']}"}
+    return headers
 
-    def start(user: str, case_id: str) -> GovernedRun:
-        run = GovernedRun.start(urls["control"], urls["gateway"], TENANT, ASSISTANT, stack.deployment_key(ASSISTANT),
-                                task_assertion(user, case_id))
+
+def run_demo(stack: Stack, out: Callable[[str], None] = print) -> list[Step]:
+    """Run the reference scenario against the started Ranger and Trino stack."""
+    say = Narrator(out)
+    http, urls = stack.http, stack.urls
+    identities = _demo_identity_headers(http)
+    control, gateway = urls["control"], urls["gateway"]
+    key = stack.deployment_key(ASSISTANT_DEPLOYMENT)
+
+    def start(user: str, case_id: str, purpose: str = "claim-review") -> GovernedRun:
+        response = http.post(f"{urls['business']}/tasks", json={"case_id": case_id, "purpose": purpose},
+                             headers=identities[user])
+        response.raise_for_status()
+        run = GovernedRun.start(control, gateway, TENANT, ASSISTANT_DEPLOYMENT, key, response.json()["task_assertion"], http=http)
         stack.wait_synced()
         return run
 
     def get_claim(run: GovernedRun, case_id: str) -> dict:
         return run.call_tool("claims/get_claim", {"case_id": case_id})
 
-    # ------------------------------------------------------------------
-    say.section("1. Maya and Dev share one claims assistant; each task gets its own grant")
-    maya = start("maya", "C-184")
-    say.note(f"Maya, case C-184 -> grant {maya.grant_id} on run {maya.run_id}")
-    dev = start("dev", "C-200")
-    say.note(f"Dev,  case C-200 -> grant {dev.grant_id} on run {dev.run_id} (same deployment {ASSISTANT})")
-    nightly = GovernedRun.start_mandate(urls["control"], urls["gateway"], TENANT, NIGHTLY, stack.deployment_key(NIGHTLY), MANDATE)
+    say.section("Maya, Dev and the nightly mandate share one deployment")
+    maya, other_maya, dev = start("maya", CASE), start("maya", SECOND_CASE), start("dev", DEV_CASE)
+    nightly = GovernedRun.start_mandate(control, gateway, TENANT, ASSISTANT_DEPLOYMENT, key, MANDATE, http=http)
     stack.wait_synced()
-    say.note(f"Nightly job under mandate {MANDATE} -> grant {nightly.grant_id}")
-    refused = http.post(f"{urls['business']}/tasks", json={"case_id": "C-184"}, headers={"X-Demo-User": "dev"})
-    say.record("setup.dev_task_c184", "claims-system vouches for Dev on Maya's case C-184", refused.status_code == 200,
+    refused = http.post(f"{urls['business']}/tasks", json={"case_id": CASE}, headers=identities["dev"])
+    say.record("setup.dev_task_c184", "Dev requests task authority for Maya's case", refused.is_success,
                "not_assigned" if refused.status_code == 403 else str(refused.status_code))
 
-    # ------------------------------------------------------------------
-    say.section("2. Maya's assistant reviews C-184 and delegates the documents to a specialist")
-    assistant = ClaimsAssistant(maya, stack.deployment_key(SPECIALIST), after_delegate=lambda child: stack.wait_synced())
-    state = say.attempt("maya.review", "Maya's assistant: get_claim -> specialist read_documents -> send_summary",
-                        lambda: assistant.review("C-184"))
+    say.section("Maya prepares a review with a specialist and its own reader")
+    assistant = ClaimsAssistant(
+        maya, stack.deployment_key(SPECIALIST_DEPLOYMENT), stack.deployment_key(READER_DEPLOYMENT),
+        after_delegate=lambda _: stack.wait_synced(),
+    )
+    graph = assistant.graph(checkpointer=InMemorySaver(), pause_before_send=True)
+    review_config = checkpoint_config(maya, "prepare-review")
+    state = say.attempt("maya.review", "Read the claim and its documents and prepare a summary",
+                        lambda: graph.invoke({"case_id": CASE}, review_config))
     specialist = assistant.children[0] if assistant.children else None
-    if state:
-        say.note(f"specialist child grant {specialist.grant_id} read {len(state['documents'])} documents")
-        say.note(f"summary sent to adjuster-inbox: {state['summary'][:90]}...")
-    if specialist is not None:
-        say.attempt("specialist.get_claim", "Specialist calls get_claim (its child grant only covers read_documents)",
-                    lambda: get_claim(specialist, "C-184"))
-    say.attempt("dev.c184", "Dev's run reads Maya's case C-184", lambda: get_claim(dev, "C-184"))
-
-    # ------------------------------------------------------------------
-    say.section("3. Same claim, two purposes, two masks")
-    review = say.attempt("mask.claim_review", "claim-review@3 reads C-184", lambda: get_claim(maya, "C-184"))
-    traced_operation = None
-    if review:
-        traced_operation = review["_meta"]["warpy/operation_id"]
-        say.note(_fields(review["structuredContent"]["claim"]))
-    quality = say.attempt("mask.quality", "quality-sampling@1 reads C-184", lambda: get_claim(nightly, "C-184"))
-    if quality:
-        say.note(_fields(quality["structuredContent"]["claim"]))
-
-    # ------------------------------------------------------------------
-    say.section("4. A high-risk action needs an approval bound to the exact call")
-    payment = {"case_id": "C-200", "amount": 3150.0}
-    try:
-        dev.call_tool("claims/approve_payment", payment)
-        say.record("approval.first", "Dev's assistant approves the C-200 payment without approval", True)
-    except ToolDenied as denied:
-        say.record("approval.first", "Dev's assistant approves the C-200 payment", False, denied.reason)
-        response = http.post(f"{urls['control']}/v1/approvals", json={"tenant": TENANT, "op_hash": denied.op_hash, "ttl_seconds": 600},
-                             headers=stack.operator("approver"))
+    reader = assistant.readers[0] if assistant.readers else None
+    if specialist and reader:
+        response = http.get(f"{control}/v1/grants/{reader.grant_id}", headers=stack.operator("viewer"))
         response.raise_for_status()
-        stack.wait_synced()
-        say.note(f"approver bob approved exactly {denied.op_hash[:23]}...")
-        say.attempt("approval.retry", "Same call again, now approved", lambda: dev.call_tool("claims/approve_payment", payment))
+        linked = response.json()["parent_id"] == specialist.grant_id
+        say.record("reader.delegated", "The reader has its own child grant", linked, "" if linked else "grant_tree_mismatch")
+        say.attempt("specialist.get_claim", "The specialist attempts to read the full claim", lambda: get_claim(specialist, CASE))
+        say.attempt("reader.other_case", "The reader attempts to read documents from a different case",
+                    lambda: reader.call_tool("claims/read_documents", {"case_id": SECOND_CASE}))
+    say.attempt("dev.c184", "Dev attempts to read Maya's case", lambda: get_claim(dev, CASE))
 
-    # ------------------------------------------------------------------
-    say.section("5. The nightly quality job (unattended, under its mandate)")
-    report = say.attempt("nightly.report", "Nightly job samples C-184, C-185, C-200",
-                         lambda: run_nightly_quality(nightly, ["C-184", "C-185", "C-200"]))
-    for row in report or []:
-        say.note(f"{row['case_id']}: {row['status']}, amount {row['amount']}, claimant {row['claimant_name']}")
+    say.section("Ranger masks the same case differently for the same person")
+    review = say.attempt("mask.claim_review", "Maya reads the case under claim review", lambda: get_claim(maya, CASE))
+    quality = start("maya", CASE, "quality-sampling")
+    sample = say.attempt("mask.quality", "Maya reads the case under quality sampling", lambda: get_claim(quality, CASE))
+    if review and sample:
+        review_row = review["structuredContent"]["claim"]
+        quality_row = sample["structuredContent"]["claim"]
+        masked = (
+            review_row["claimant_name"] == "Ana Ruiz" and review_row["claimant_phone"] == "***0142"
+            and review_row["claimant_email"] == "***"
+            and all(quality_row[field] == "***" for field in ("claimant_name", "claimant_phone", "claimant_email", "policy_number"))
+            and review_row["case_id"] == quality_row["case_id"] == CASE and maya.subject == quality.subject
+        )
+        say.record("mask.values", "Ranger applied the expected purpose-specific masks", masked, "" if masked else "mask_mismatch")
 
-    # ------------------------------------------------------------------
-    say.section("6. Maya queues work on C-185, then withdraws her delegation")
-    maya_185 = start("maya", "C-185")
-    queued = ClaimsAssistant(maya_185, stack.deployment_key(SPECIALIST), after_delegate=lambda child: stack.wait_synced())
-    graph = queued.graph(checkpointer=InMemorySaver(), pause_before_send=True)
-    config = checkpoint_config(maya_185, "review-C-185")
-    graph.invoke({"case_id": "C-185"}, config)
-    say.note(f"C-185 review paused before send_summary (queued at checkpoint {config['configurable']['thread_id']})")
-    withdrawn_at = time.monotonic()
-    withdrawal = http.post(f"{urls['business']}/tasks/withdraw", json={}, headers={"X-Demo-User": "maya"})
-    withdrawal.raise_for_status()
-    say.note(f"Maya withdrew: {len(withdrawal.json()['grant_ids'])} grants revoked (with their children)")
+    say.section("Case review permits an approved summary to its own workspace")
+    if state:
+        args = summary_arguments(CASE, state["summary"])
+        say.attempt("approval.wrong_destination", "Maya attempts to send to a different case workspace",
+                    lambda: maya.call_tool("claims/send_summary", args | {"recipient": f"case-workspace:{SECOND_CASE}"}))
+        _approve_summary(stack, say, maya, args, lambda: graph.invoke(None, review_config))
+    say.attempt("policy.payout", "Maya attempts a payout", lambda: maya.call_tool("claims/approve_payment", {"case_id": CASE, "amount": 1}))
+    say.attempt("policy.export", "Maya attempts a claim export",
+                lambda: maya.call_tool("claims/export_case", {"case_id": CASE, "recipient": f"case-workspace:{CASE}"}))
+
+    say.section("The nightly schedule reads only its approved sample")
+    say.attempt("nightly.report", "The nightly mandate produces its report",
+                lambda: run_nightly_quality(nightly, [CASE, SECOND_CASE, DEV_CASE]))
+
+    say.section("Maya withdraws her claim-review delegation for C-184")
+    queued_config = checkpoint_config(maya, "queued-review")
+    say.attempt("withdraw.queued_setup", "Queue another summary before dispatch",
+                lambda: graph.invoke({"case_id": CASE}, queued_config))
+    response = http.post(f"{urls['business']}/tasks/withdraw", json={"case_id": CASE}, headers=identities["maya"])
+    response.raise_for_status()
+    say.note(f"Control revoked {len(response.json()['grant_ids'])} grants")
     stack.wait_synced()
-    say.note(f"both boundaries applied the revocation {1000 * (time.monotonic() - withdrawn_at):.0f} ms after the request")
-    say.attempt("withdraw.fresh", "Maya's fresh call on C-184", lambda: get_claim(maya, "C-184"))
-    say.attempt("withdraw.queued", "Maya's queued send_summary on C-185 resumes", lambda: graph.invoke(None, config))
-    if specialist is not None:
-        say.attempt("withdraw.specialist", "Maya's specialist reads C-184 documents",
-                    lambda: specialist.call_tool("claims/read_documents", {"case_id": "C-184"}))
-    say.attempt("withdraw.dev", "Dev's run on C-200 (same deployment)", lambda: get_claim(dev, "C-200"))
-    say.attempt("withdraw.nightly", "Nightly job on C-200", lambda: get_claim(nightly, "C-200"))
+    say.attempt("withdraw.fresh", "Maya starts new work on the withdrawn case", lambda: get_claim(maya, CASE))
+    say.attempt("withdraw.queued", "Maya's queued summary resumes", lambda: graph.invoke(None, queued_config))
+    if specialist and reader:
+        say.attempt("withdraw.specialist", "The specialist's child grant is used after withdrawal",
+                    lambda: specialist.call_tool("claims/read_documents", {"case_id": CASE}))
+        say.attempt("withdraw.reader", "The reader's grandchild grant is used after withdrawal",
+                    lambda: reader.call_tool("claims/read_documents", {"case_id": CASE}))
+    say.attempt("withdraw.maya_other_case", "Maya reads under her independent grant for C-185",
+                lambda: get_claim(other_maya, SECOND_CASE))
+    say.attempt("withdraw.dev", "Dev reads under his own grant", lambda: get_claim(dev, DEV_CASE))
+    say.attempt("withdraw.nightly", "The independent nightly mandate keeps working", lambda: get_claim(nightly, DEV_CASE))
 
-    # ------------------------------------------------------------------
-    say.section("7. The deployment is compromised: the operator suspends dep-claims-assistant")
-    response = http.post(f"{urls['control']}/v1/deployments/{ASSISTANT}/suspend", headers=stack.operator("responder"))
+    say.section("Suspending the shared deployment stops the remaining runs")
+    response = http.post(f"{control}/v1/deployments/{ASSISTANT_DEPLOYMENT}/suspend", headers=stack.operator("responder"))
     response.raise_for_status()
     stack.wait_synced()
-    say.attempt("suspend.dev", "Dev's run on C-200", lambda: get_claim(dev, "C-200"))
-    say.attempt("suspend.new_run", "A new run on the suspended deployment", lambda: start("dev", "C-200"))
-    say.attempt("suspend.nightly", "Nightly job (other deployment) on C-184", lambda: get_claim(nightly, "C-184"))
-    nightly.finish()
+    say.attempt("suspend.maya", "Maya's independent case grant is used after suspension", lambda: get_claim(other_maya, SECOND_CASE))
+    say.attempt("suspend.dev", "Dev's grant is used after suspension", lambda: get_claim(dev, DEV_CASE))
+    say.attempt("suspend.new_run", "Start a run on the suspended deployment", lambda: start("dev", DEV_CASE))
+    say.attempt("suspend.nightly", "The nightly grant is used after suspension", lambda: get_claim(nightly, CASE))
 
-    # ------------------------------------------------------------------
-    if traced_operation:
-        say.section(f"8. Trace of operation {traced_operation}")
-        _print_trace(stack, traced_operation, say)
+    if review:
+        say.section("Gateway decisions link to a Trino query receipt")
+        _trace(stack, say, review["_meta"]["warpy/operation_id"])
+    _cutover(stack, say)
     return say.steps
 
 
-def _fields(claim: dict) -> str:
-    keys = ["claimant_name", "claimant_phone", "claimant_email", "policy_number"]
-    return ", ".join(f"{key}={claim.get(key)}" for key in keys)
+def _approve_summary(stack: Stack, say: Narrator, maya: GovernedRun, args: dict[str, str], send: Callable[[], dict]) -> None:
+    try:
+        maya.call_tool("claims/send_summary", args)
+    except ToolDenied as denied:
+        say.record("approval.first", "Send the summary before approval", False, denied.reason)
+        if denied.reason != "approval_required" or not denied.op_hash:
+            return
+        response = stack.http.post(f"{stack.urls['control']}/v1/approvals",
+                                   json={"tenant": TENANT, "op_hash": denied.op_hash, "ttl_seconds": 600},
+                                   headers=stack.operator("approver"))
+        response.raise_for_status()
+        stack.wait_synced()
+        say.attempt("approval.changed_arguments", "Change the approved summary text",
+                    lambda: maya.call_tool("claims/send_summary", args | {"summary": args["summary"] + " Changed."}))
+        say.attempt("approval.retry", "Send the exact approved summary", send)
+    else:
+        say.record("approval.first", "Send the summary before approval", True)
 
 
-def _print_trace(stack, operation_id: str, say: Narrator) -> None:
-    """Fetch the joined evidence for one tool operation (waiting for the exporters to ship it)."""
+def _trace(stack: Stack, say: Narrator, operation_id: str) -> None:
+    """Wait for the exporter and require a confirmed data decision and Trino query ID."""
     from warpy.stack import wait_until
 
-    url = f"{stack.urls['control']}/v1/evidence/trace/{operation_id}"
-
-    def fetch() -> dict:
-        return stack.http.get(url, headers=stack.operator("viewer")).json()
-
-    def complete() -> dict | None:
-        trace = fetch()
-        done = trace.get("decisions") and trace.get("reads") and trace.get("outcomes") and not trace.get("missing")
-        return trace if done else None
+    def receipt() -> dict | None:
+        response = stack.http.get(f"{stack.urls['control']}/v1/evidence/trace/{operation_id}", headers=stack.operator("viewer"))
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        trace = response.json()
+        if not trace["decisions"] or trace["missing"]:
+            return None
+        for read in trace["reads"]:
+            for outcome in read["outcomes"]:
+                record = outcome.get("receipt") or {}
+                if outcome["status"] == "confirmed" and record.get("parent_operation_id") == operation_id and record.get("query_id"):
+                    return record
+        return None
 
     try:
-        trace = wait_until(complete, timeout=15, what="the trace to reach control")
+        confirmed = wait_until(receipt, timeout=15, what="the linked Trino receipt")
     except TimeoutError:
-        trace = fetch()  # show what control has; anything absent is listed under "missing"
-    for record in trace["decisions"]:
-        say.note(f"[{record['boundary_id']}] {record['verdict']} {record['action']} {record.get('resource')} "
-                 f"grant={record.get('grant_id')} policy={record.get('policy_version')}")
-    for outcome in trace["outcomes"]:
-        say.note(f"[{outcome['boundary_id']}] outcome {outcome['status']}")
-    for read in trace["reads"]:
-        for record in read.get("decisions", []):
-            say.note(f"  [{record['boundary_id']}] {record['verdict']} {record['action']} "
-                     f"masks={record.get('restrictions', {}).get('masks')}")
-        for outcome in read.get("outcomes", []):
-            receipt = outcome.get("receipt") or {}
-            say.note(f"  [{outcome['boundary_id']}] outcome {outcome['status']} query={receipt.get('query_id')} rows={receipt.get('row_count')}")
-    for missing in trace.get("missing", []):
-        say.note(f"missing: {missing}")
+        say.record("evidence.linked", "A gateway decision links to a confirmed Trino read", False, "missing_receipt")
+    else:
+        say.record("evidence.linked", "A gateway decision links to a confirmed Trino read", True)
+        say.note(f"Trino query {confirmed['query_id']} returned {confirmed['row_count']} row(s)")
+
+
+def _cutover(stack: Stack, say: Narrator) -> None:
+    say.section("Retire the reference shared credential")
+    data = stack.urls["data"]
+    route = f"{data}/legacy/claims/{CASE}"
+    credential = {"X-Claims-Api-Key": stack.shared_api_key}
+    before = stack.http.get(route, headers=credential)
+    say.record("cutover.legacy_before", "The old credential reaches the enumerated legacy route", before.is_success,
+               "" if before.is_success else str(before.status_code))
+    response = stack.http.post(f"{data}/admin/cutover", headers=stack.operator("responder"))
+    response.raise_for_status()
+    after = stack.http.get(route, headers=credential)
+    say.record("cutover.legacy_after", "The old credential reaches the route after cutover", after.is_success,
+               "credential_retired" if after.status_code == 401 else str(after.status_code))

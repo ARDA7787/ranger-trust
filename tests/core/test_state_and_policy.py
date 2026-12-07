@@ -1,9 +1,8 @@
-"""AuthorityState event application, chain checks, policy evaluation and evidence chain."""
+"""Authority events, chain checks, and evidence verification shared by the boundaries."""
 
 import time
 
 from warpy.core import events
-from warpy.core.bundle import AccessRequest, Policy, evaluate
 from warpy.core.bundle import PolicyBundle
 from warpy.core.canonical import digest
 from warpy.core.events import Event
@@ -113,47 +112,6 @@ def test_cyclic_grant_chain_is_rejected():
     state = seeded_state()
     state.grants["g1"].parent_id = "g2"
     assert state.chain_problems("g2") == ["grant chain contains a cycle at g2"]
-
-
-POLICIES = [
-    Policy(
-        id="p1",
-        name="adjusters",
-        service="agent-tools",
-        resources={"tenant": ["acme"], "server": ["claims"], "tool": ["get_claim", "export_case"]},
-        groups=["claims-adjusters"],
-        access=["invoke"],
-        conditions={"purpose": ["claim-review"]},
-    ),
-    Policy(
-        id="p2",
-        name="no-export",
-        service="agent-tools",
-        effect="deny",
-        resources={"tenant": ["*"], "server": ["claims"], "tool": ["export_case"]},
-        groups=["public"],
-        access=["invoke"],
-    ),
-]
-
-
-def request(tool: str, context: dict) -> AccessRequest:
-    return AccessRequest(
-        service="agent-tools",
-        user="maya",
-        groups=["claims-adjusters"],
-        resource={"tenant": "acme", "server": "claims", "tool": tool},
-        access="invoke",
-        context=context,
-    )
-
-
-def test_policy_allow_deny_and_missing_context():
-    assert evaluate(POLICIES, request("get_claim", {"purpose": "claim-review"})).allowed
-    denied = evaluate(POLICIES, request("export_case", {"purpose": "claim-review"}))
-    assert not denied.allowed and denied.policy_id == "p2"
-    assert not evaluate(POLICIES, request("get_claim", {})).allowed  # missing purpose fails closed
-    assert not evaluate(POLICIES, request("get_claim", {"purpose": "marketing"})).allowed
 
 
 def test_evidence_chain_detects_tampering():

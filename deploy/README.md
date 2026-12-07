@@ -14,12 +14,13 @@ sh deploy/build-ranger-pdp.sh
 docker compose -f deploy/compose/docker-compose.yml --profile full --profile pdp config
 ```
 
-Before starting the `full` profile, provide both files below. These directories
+Before starting the `full` profile, provide the files below. These directories
 are ignored by Git.
 
 | Path under `deploy/compose/trino` | Contents |
 |---|---|
 | `identity/public.pem` | Public key corresponding to the dedicated Warpy data service signing key |
+| `tls/ca.pem` | PEM certificate authority trusted by the Trino coordinator and the data client. For the self-signed fixture, use the certificate from `trino.pem`. |
 | `tls/trino.pem` | TLS certificate followed by its private key in PEM format. Include `localhost` in the certificate SAN for the loopback compose endpoint. |
 
 ```sh

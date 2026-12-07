@@ -23,7 +23,7 @@
   <property><name>ranger.authz.default.policy.rest.url</name><value>http://ranger:6080</value></property>
   <property><name>ranger.authz.default.policy.rest.client.username</name><value>admin</value></property>
   <property><name>ranger.authz.default.policy.rest.client.password</name><value>rangerR0cks!</value></property>
-  <property><name>ranger.authz.default.policy.cache.dir</name><value>/etc/ranger/cache</value></property>
+  <property><name>ranger.authz.default.policy.cache.dir</name><value>/var/ranger/cache/pdp</value></property>
   <property><name>ranger.authz.default.policy.pollIntervalMs</name><value>5000</value></property>
 
   <property><name>ranger.authz.audit.is.enabled</name><value>false</value></property>

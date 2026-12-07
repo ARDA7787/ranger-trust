@@ -249,6 +249,20 @@ def test_untrusted_trino_continuation_is_rejected(world) -> None:
     assert trino.statements[-1][0].startswith("DELETE")
 
 
+@pytest.mark.parametrize(
+    ("error_name", "expected"),
+    [("PERMISSION_DENIED", " (USER_ERROR, PERMISSION_DENIED)"), ("SELECT private SQL", " (USER_ERROR)")],
+)
+def test_trino_error_exposes_only_sanitized_codes(world, error_name: str, expected: str) -> None:
+    client, _, _, trino = world
+    trino.payload = {"id": "q01", "error": {
+        "errorType": "USER_ERROR", "errorName": error_name, "message": "raw protected error details",
+    }}
+    response = read(client, credential("grt_c184", "claims/get_claim", "C-184"), "C-184")
+    assert response.status_code == 503
+    assert response.json()["detail"] == f"Trino rejected the authorized query{expected}"
+
+
 def test_native_trino_pagination_keeps_the_bound_identity_and_receipt(world) -> None:
     client, _, _, trino = world
     trino.payload = {

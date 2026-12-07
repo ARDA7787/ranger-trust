@@ -26,6 +26,7 @@ TRINO_ISSUER = "warpy-trino"
 _REVISION_LEASE_SECONDS = 2.0
 _IDENTITY_PART = re.compile(r"[a-zA-Z0-9_-]+")
 _IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]*")
+_ERROR_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,79}")
 _BINDING_TABLE = """
 CREATE TABLE IF NOT EXISTS public.read_bindings (
     read_principal TEXT PRIMARY KEY,
@@ -236,9 +237,16 @@ class TrinoReader:
                     response = self.http.get(target, headers=headers, timeout=remaining)
                 response.raise_for_status()
                 page = QueryPage.model_validate_json(response.content)
-            except (httpx.HTTPError, ValidationError) as exc:
-                raise TrinoReadError("Trino authorization or transport failed") from exc
-            if page.error is not None or not page.id or (query_id is not None and page.id != query_id):
+            except httpx.HTTPStatusError as exc:
+                raise TrinoReadError(f"Trino request failed (HTTP {exc.response.status_code})") from None
+            except (httpx.HTTPError, ValidationError):
+                raise TrinoReadError("Trino authorization or transport failed") from None
+            if page.error is not None:
+                codes = [page.error.get("errorType"), page.error.get("errorName")]
+                safe_codes = [code for code in codes if isinstance(code, str) and _ERROR_CODE.fullmatch(code)]
+                suffix = f" ({', '.join(safe_codes)})" if safe_codes else ""
+                raise TrinoReadError(f"Trino rejected the authorized query{suffix}")
+            if not page.id or (query_id is not None and page.id != query_id):
                 raise TrinoReadError("Trino did not confirm the authorized query")
             query_id = page.id
             if page.columns is not None:

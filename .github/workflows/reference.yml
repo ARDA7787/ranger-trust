@@ -65,9 +65,11 @@ jobs:
         with:
           name: acceptance-results
           path: acceptance-results.xml
-      - name: Show service status
+      - name: Show reference startup diagnostics
         if: failure()
-        run: docker compose -f deploy/compose/docker-compose.yml --profile full --profile pdp ps -a
+        run: |
+          docker compose -f deploy/compose/docker-compose.yml --profile full --profile pdp ps -a
+          docker compose -f deploy/compose/docker-compose.yml --profile full --profile pdp logs --tail 100 --no-color trino ranger-pdp
       - name: Stop isolated reference services
         if: always()
         run: docker compose -f deploy/compose/docker-compose.yml --profile full --profile pdp down -v

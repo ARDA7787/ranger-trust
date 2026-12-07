@@ -74,6 +74,26 @@ def _is_managed(policy: dict, tenant: str) -> bool:
     return WARPY_LABEL in labels and (tenant_label(tenant) in labels or policy["name"].startswith("warpy.shared."))
 
 
+def _resource_key(policy: dict) -> tuple:
+    resources = tuple(
+        (name, tuple(sorted(set(resource.get("values") or []))),
+         bool(resource.get("isExcludes")), bool(resource.get("isRecursive")))
+        for name, resource in sorted((policy.get("resources") or {}).items())
+    )
+    return policy.get("policyType", 0), resources
+
+
+def _unmanaged_conflicts(service: str, existing: list[dict], wanted: list[dict], tenant: str) -> list[str]:
+    names = {policy["name"] for policy in wanted}
+    resources = {_resource_key(policy) for policy in wanted}
+    return [
+        f"{service}/{policy['name']} conflicts with the bundle and is not managed by Warpy"
+        for policy in existing
+        if not _is_managed(policy, tenant)
+        and (policy["name"] in names or _resource_key(policy) in resources)
+    ]
+
+
 class RangerAdmin:
     """Client for one Ranger Admin. ``trino_service`` names the Trino service to manage (None = leave Trino alone)."""
 
@@ -154,6 +174,8 @@ class RangerAdmin:
                 "username": "trino",
                 "jdbc.driverClassName": "io.trino.jdbc.TrinoDriver",
                 "jdbc.url": "jdbc:trino://trino:8080",
+                # Ranger creates broad default policies unless this service setting disables them.
+                "create.default.policy.per.hierarchy": "false",
             }
             wanted.append({"name": self.trino_service, "type": "trino", "configs": trino_configs})
         created = []
@@ -233,8 +255,14 @@ class RangerAdmin:
         self.ensure_services()
         self.ensure_principals(bundle)
         summary: dict[str, list[str]] = {"created": [], "updated": [], "deleted": []}
-        for service, wanted in self._compiled(bundle).items():
-            existing = {p["name"]: p for p in self.policies(service)}
+        compiled = self._compiled(bundle)
+        policies = {service: self.policies(service) for service in compiled}
+        for service, wanted in compiled.items():
+            conflicts = _unmanaged_conflicts(service, policies[service], wanted, bundle.tenant)
+            if conflicts:
+                raise RangerAdminError("; ".join(conflicts))
+        for service, wanted in compiled.items():
+            existing = {p["name"]: p for p in policies[service]}
             managed = {name: policy for name, policy in existing.items() if _is_managed(policy, bundle.tenant)}
             wanted_names = {p["name"] for p in wanted}
             to_create = []
@@ -243,8 +271,6 @@ class RangerAdmin:
                 if current is None:
                     to_create.append(policy)
                     continue
-                if current["name"] not in managed:
-                    raise RangerAdminError(f"{service}/{current['name']} is not managed by Warpy")
                 if _normalize(current) != _normalize(policy) or current.get("policyLabels") != policy["policyLabels"]:
                     self._must("PUT", f"/policy/{current['id']}", json={**policy, "id": current["id"]})
                     summary["updated"].append(f"{service}/{policy['name']}")
@@ -261,7 +287,9 @@ class RangerAdmin:
         """Differences between what Ranger holds and this bundle. Empty list = in sync."""
         problems = []
         for service, wanted in self._compiled(bundle).items():
-            live = self._managed(service, bundle.tenant)
+            existing = self.policies(service)
+            problems.extend(_unmanaged_conflicts(service, existing, wanted, bundle.tenant))
+            live = {policy["name"]: policy for policy in existing if _is_managed(policy, bundle.tenant)}
             for policy in wanted:
                 name = policy["name"]
                 current = live.get(name)

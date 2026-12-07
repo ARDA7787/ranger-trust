@@ -122,8 +122,34 @@ def test_apply_trino_policies_when_configured(ranger, gov):
     bundle = compile_bundle(gov, version="v1")
     summary = admin.apply(bundle)
     assert fake.services["trino"]["configs"]["jdbc.driverClassName"] == "io.trino.jdbc.TrinoDriver"
+    assert fake.services["trino"]["configs"]["create.default.policy.per.hierarchy"] == "false"
     assert "trino/warpy.acme.mask.claims.claimant_phone" in summary["created"]
+    assert "trino/warpy.shared.execute" in summary["created"]
     assert admin.drift(bundle) == []
+    policy_versions = admin.policy_versions(bundle)
+    assert admin.apply(bundle) == {"created": [], "updated": [], "deleted": []}
+    assert admin.policy_versions(bundle) == policy_versions
+
+
+def test_conflict_preserves_preexisting_trino_default_on_retry(ranger, gov):
+    fake, client = ranger
+    fake.servicedefs["trino"] = {"name": "trino"}
+    response = client.post(
+        "/service/public/v2/api/service", auth=(USERNAME, PASSWORD),
+        json={"name": "trino", "type": "trino", "description": "resource owner's service", "configs": {}},
+    )
+    assert response.status_code == 200
+    original_policies = copy.deepcopy(fake.policies)
+    original_service = copy.deepcopy(fake.services["trino"])
+    admin = admin_for(client, trino_service="trino")
+    bundle = compile_bundle(gov, version="v1")
+
+    for _ in range(2):
+        with pytest.raises(RangerAdminError, match="trino/all - queryid conflicts with the bundle"):
+            admin.apply(bundle)
+    assert fake.policies == original_policies
+    assert fake.services["trino"] == original_service
+    assert "trino/all - queryid conflicts with the bundle and is not managed by Warpy" in admin.drift(bundle)
 
 
 def test_wrong_password_raises(ranger, gov):

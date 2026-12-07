@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <configuration>
   <property><name>ranger.plugin.trino.policy.rest.url</name><value>http://ranger:6080</value></property>
+  <!-- Credentials for the isolated compose fixture. -->
+  <property><name>ranger.plugin.trino.policy.rest.client.username</name><value>admin</value></property>
+  <property><name>ranger.plugin.trino.policy.rest.client.password</name><value>rangerR0cks!</value></property>
   <property><name>ranger.plugin.trino.service.name</name><value>trino</value></property>
   <property><name>ranger.plugin.trino.policy.cache.dir</name><value>/tmp/ranger-trino-cache</value></property>
   <property><name>ranger.plugin.trino.policy.pollIntervalMs</name><value>5000</value></property>

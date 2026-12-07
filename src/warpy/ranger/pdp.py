@@ -7,6 +7,7 @@ request ID. Warpy checks grant and operation constraints separately.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from ipaddress import ip_address
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -84,6 +85,10 @@ class RangerPdpClient:
         self._headers = dict(headers or {})
         if bearer_token:
             self._headers["Authorization"] = f"Bearer {bearer_token}"
+        elif headers is None and parsed.scheme == "http" and _loopback(parsed.host):
+            self._headers["X-Forwarded-User"] = "warpy"
+        elif headers is None and (client is None or client.auth is None):
+            raise ValueError("configure authentication for the non-local Ranger PDP")
         self._timeout = timeout
         self._client = client if client is not None else httpx.Client()
         self._owns_client = client is None
@@ -130,6 +135,15 @@ class RangerPdpClient:
             )
         except (httpx.HTTPError, ValueError, KeyError):
             return AccessResult(allowed=False, reason="Ranger authorization is unavailable or invalid")
+
+
+def _loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _request_body(tenant: str, request: AccessRequest) -> dict:

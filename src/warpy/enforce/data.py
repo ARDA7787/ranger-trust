@@ -1,4 +1,4 @@
-"""The data boundary's decision pipeline (CONTRACTS §6) and the SQL it allows.
+"""The data boundary's decision pipeline (CONTRACTS §6) for native Ranger-protected reads.
 
 An allowed tool call does NOT mean its reads are allowed. Every protected read
 is decided again here, under the exact grant in the operation credential (never
@@ -14,12 +14,10 @@ is decided again here, under the exact grant in the operation credential (never
     8 policy_denied / deployment_denied   standing data policy for the subject and the deployment
     9 evidence_unavailable the read decision could not be written durably
 
-On allow the decision carries ``restrictions`` (rows, columns, masks), and
-``build_select`` turns them into parameterized SQL that applies the row filter
-and the masks IN the query, so unmasked values never leave the database.
+On allow the decision records the authorized rows, columns, and masks. The
+reference data service submits the bound read to Trino for native enforcement.
 """
 
-import re
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -40,9 +38,6 @@ from warpy.enforce.decide import Denied, ask_policy, policy_context, require_fre
 from warpy.enforce.evidence_log import EvidenceLog, EvidenceWriteError
 from warpy.enforce.replica import Replica
 from warpy.ranger.pdp import RangerPdpClient
-
-_IDENTIFIER = re.compile(r"^[a-z_][a-z0-9_]*$")
-
 
 class ReadRequest(BaseModel):
     """Body of ``POST /v1/read``."""
@@ -249,52 +244,3 @@ class ReadDecider:
             decided_at=time.time(),
             latency_ms=round((time.perf_counter() - started) * 1000, 3),
         )
-
-
-# ----- SQL -----------------------------------------------------------------------------
-
-
-def build_select(dataset: Dataset, restrictions: dict) -> tuple[str, list]:
-    """Return a parameterized ``SELECT`` (qmark style, ``?``) for an allowed read.
-
-    Only the allowed columns are selected, masks are applied in SQL
-    (redact -> '***', partial -> '***' || substr(col, -4), null -> NULL), and rows
-    are limited to ``WHERE <key_column> IN (...)`` from ``restrictions["rows"]``.
-    Identifiers come only from the bundle and must match ``^[a-z_][a-z0-9_]*$``;
-    values are always bound parameters. Raises ValueError on anything unexpected.
-    """
-    columns = restrictions.get("columns") or []
-    masks = restrictions.get("masks") or {}
-    rows = restrictions.get("rows") or []
-    if not columns:
-        raise ValueError("no columns to select")
-    if not rows:
-        raise ValueError("no rows allowed: refusing to build an unfiltered query")
-    for name in [dataset.table, dataset.key_column, *columns]:
-        if not _IDENTIFIER.match(name):
-            raise ValueError(f"unsafe SQL identifier {name!r}")
-    unknown = [c for c in columns if c not in dataset.columns]
-    if unknown:
-        raise ValueError(f"columns not in dataset {dataset.name!r}: {unknown}")
-    selected = []
-    for column in columns:
-        mask = masks.get(column)
-        if mask is None:
-            selected.append(f'"{column}"')
-        elif mask == "redact":
-            selected.append(f"'***' AS \"{column}\"")
-        elif mask == "partial":
-            selected.append(f"'***' || substr(\"{column}\", -4) AS \"{column}\"")
-        elif mask == "null":
-            selected.append(f'NULL AS "{column}"')
-        else:
-            raise ValueError(f"unknown mask {mask!r} for column {column!r}")
-    prefix = f"{dataset.resource_type}:"
-    keys = []
-    for row in rows:
-        if not isinstance(row, str) or not row.startswith(prefix):
-            raise ValueError(f"row {row!r} is not a {dataset.resource_type!r} resource")
-        keys.append(row[len(prefix):])
-    placeholders = ", ".join("?" for _ in keys)
-    sql = f'SELECT {", ".join(selected)} FROM "{dataset.table}" WHERE "{dataset.key_column}" IN ({placeholders})'
-    return sql, keys

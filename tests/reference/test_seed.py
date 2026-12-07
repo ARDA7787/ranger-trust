@@ -28,7 +28,7 @@ def test_claims_db_holds_the_reference_cases(tmp_path) -> None:
 
 def test_keys_cover_every_deployment_boundary_and_issuer() -> None:
     keys = seed.Keys.generate()
-    assert set(keys.deployments) == {"dep-claims-assistant", "dep-doc-specialist", "dep-nightly-report", "dep-globex-bot"}
+    assert set(keys.deployments) == {"dep-claims-assistant", "dep-doc-specialist", "dep-claim-reader", "dep-globex-bot"}
     assert set(keys.boundaries) == {"gateway-1", "claims-data-1"}
     assert keys.claims_system_jwks()["keys"][0]["kid"] == "claims-system"
     assert len(set(keys.deployments.values())) == 4  # all distinct
@@ -60,7 +60,7 @@ def test_seed_control_registers_everything() -> None:
         by_path.setdefault(path, []).append(body)
     assert [b["id"] for b in by_path["/v1/tenants"]] == ["acme", "globex"]
     people = {b["id"]: b for b in by_path["/v1/principals"]}
-    assert people["maya"]["groups"] == ["claims-adjusters"] and people["sam"]["groups"] == ["claims-quality"]
+    assert people["maya"]["groups"] == ["claims-adjusters", "claims-quality"] and people["sam"]["groups"] == ["claims-quality"]
     assert people["gina"]["tenant"] == "globex"
     deployments = {b["id"]: b for b in by_path["/v1/deployments"]}
     assert deployments["dep-claims-assistant"]["version_id"] == "claims-assistant@1"

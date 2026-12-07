@@ -38,14 +38,14 @@ GATEWAY_ROUTE_ID = "gateway:claims-mcp"
 DEPLOYMENTS = {
     "dep-claims-assistant": (TENANT, "claims-assistant", "Claims assistant", "claims-assistant@1"),
     "dep-doc-specialist": (TENANT, "doc-specialist", "Document specialist", "doc-specialist@1"),
-    "dep-nightly-report": (TENANT, "nightly-report", "Nightly quality report", "nightly-report@1"),
+    "dep-claim-reader": (TENANT, "claim-reader", "Claim document reader", "claim-reader@1"),
     "dep-globex-bot": (OTHER_TENANT, "globex-bot", "Globex bot", "globex-bot@1"),
 }
 BOUNDARIES = {GATEWAY_BOUNDARY: "gateway", DATA_BOUNDARY: "data"}
 
 # principal ID -> (tenant, groups)
 PEOPLE = {
-    "maya": (TENANT, ["claims-adjusters"]),
+    "maya": (TENANT, ["claims-adjusters", "claims-quality"]),
     "dev": (TENANT, ["claims-adjusters"]),
     "sam": (TENANT, ["claims-quality"]),
     "gina": (OTHER_TENANT, ["globex-staff"]),

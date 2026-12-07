@@ -7,7 +7,9 @@ writes the decision record before giving a read token to Trino.
 ## Prepare the services
 
 Build the PDP with Apache Ranger's signed 2.9.0 binary and pinned image recipe.
-The other services use versioned images declared in compose.
+Compose pins Trino to 484, whose Ranger 2.9 client uses the authenticated
+policy download endpoints when credentials are configured. Its client matches
+the Ranger Admin and PDP release.
 
 ```sh
 sh deploy/build-ranger-pdp.sh

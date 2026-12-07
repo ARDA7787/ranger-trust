@@ -59,4 +59,4 @@ def ranger_reply(request: httpx.Request) -> httpx.Response:
 
 def fixture_ranger() -> RangerPdpClient:
     """Connect the production client to the fixture response transport."""
-    return RangerPdpClient("http://fixture-ranger", client=httpx.Client(transport=httpx.MockTransport(ranger_reply)))
+    return RangerPdpClient("http://127.0.0.1", client=httpx.Client(transport=httpx.MockTransport(ranger_reply)))

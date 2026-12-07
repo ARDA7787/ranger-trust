@@ -52,7 +52,7 @@ With those services configured, install the locked dependencies and start Warpy:
 
 ```bash
 uv sync --locked --extra postgres
-uv run warpy up --dir .warpy
+uv run --extra postgres warpy up --dir .warpy
 ```
 
 Warpy requires the Ranger Admin and PDP URLs, Trino URL, database URLs, and the
@@ -101,10 +101,11 @@ Contributing: read [AGENTS.md](AGENTS.md) (ownership, branches, simple-code rule
 
 ## Release status
 
-Warpy is pre-release. The live Ranger and Trino verification and the 50 ms p95
-latency and 30 s worst-case revocation measurements are pending. The pilot release
-gate is an independent deployment that retires a shared production credential,
-shows selective revocation, and reconstructs the result from its evidence.
+GitHub Actions runs the reference demo and acceptance suite with live Ranger,
+Trino, PostgreSQL, and Keycloak. The 50 ms p95 latency and 30 s worst-case
+revocation targets still need measurement under load. The pilot release gate is
+an independent deployment that retires a shared production credential, shows
+selective revocation, and reconstructs the result from its evidence.
 
 `warpy up` uses public fixture operator tokens and synthetic claims data. The
 [threat model](docs/THREAT_MODEL.md) describes the trust boundaries.

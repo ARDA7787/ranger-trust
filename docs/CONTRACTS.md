@@ -29,9 +29,10 @@ affected protected routes unavailable.
 | Claims data service (data boundary) | 8703 | boundary `claims-data-1`, audience `claims-data` | `warpy.reference.claims.data_service:create_app` |
 | Claims business system | 8704 | issuer `claims-system` | `warpy.reference.claims.business:create_app` |
 
-Local state lives in `.warpy/` (git-ignored): `control.db`, `gateway-1.log.db`,
-`claims-data-1.log.db`, `claims.db`. Dev keys are generated at start-up and kept
-in memory; nothing secret is committed.
+PostgreSQL stores control state, read bindings, and the claims queried through
+Trino. The git-ignored `.warpy/` directory stores the two boundary evidence logs
+and the local claims application fixture. Dev app keys are generated at startup.
+Trino uses the configured dedicated signing key and trusted TLS certificate.
 
 ### Reference scenario seed (tenant `acme`)
 

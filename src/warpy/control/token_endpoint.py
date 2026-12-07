@@ -41,7 +41,9 @@ def oauth_error(error: str, description: str) -> JSONResponse:
 
 
 @router.post("/oauth/token")
-def token_exchange(form: dict[str, str] = Depends(form_fields), store: Store = Depends(get_store)) -> JSONResponse:
+def token_exchange(
+    request: Request, form: dict[str, str] = Depends(form_fields), store: Store = Depends(get_store)
+) -> JSONResponse:
     """Exchange a task assertion, mandate ID or parent grant for a new grant token."""
     if form.get("grant_type") != GRANT_TYPE_TOKEN_EXCHANGE:
         return oauth_error(INVALID_REQUEST, "grant_type must be token-exchange")
@@ -51,18 +53,20 @@ def token_exchange(form: dict[str, str] = Depends(form_fields), store: Store = D
         return oauth_error(INVALID_REQUEST, "subject_token and actor_token are required")
     if form.get("actor_token_type") != TOKEN_TYPE_JWT:
         return oauth_error(INVALID_REQUEST, f"actor_token_type must be {TOKEN_TYPE_JWT}")
-    issue = {
-        TOKEN_TYPE_TASK_ASSERTION: grants.issue_from_task_assertion,
-        TOKEN_TYPE_MANDATE: grants.issue_from_mandate,
-        TOKEN_TYPE_GRANT: grants.issue_delegated,
-    }.get(form.get("subject_token_type", ""))
-    if issue is None:
-        return oauth_error(INVALID_REQUEST, "unsupported subject_token_type")
+    subject_type = form.get("subject_token_type")
+    scope, run_id = form.get("scope") or None, form.get("run_id") or None
     try:
-        with store.write() as session:
-            issued = issue(
-                session, store.settings, subject_token, actor_token, form.get("scope") or None, form.get("run_id") or None
-            )
+        if subject_type == TOKEN_TYPE_GRANT:
+            issued = grants.issue_delegated(store, request.app.state.ranger_client, subject_token, actor_token, scope, run_id)
+        else:
+            issue = {
+                TOKEN_TYPE_TASK_ASSERTION: grants.issue_from_task_assertion,
+                TOKEN_TYPE_MANDATE: grants.issue_from_mandate,
+            }.get(subject_type)
+            if issue is None:
+                return oauth_error(INVALID_REQUEST, "unsupported subject_token_type")
+            with store.write() as session:
+                issued = issue(session, store.settings, subject_token, actor_token, scope, run_id)
     except ExchangeError as exc:
         return oauth_error(exc.error, exc.description)
     return JSONResponse(

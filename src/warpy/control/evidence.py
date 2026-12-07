@@ -117,9 +117,9 @@ def trace(session: Session, operation_id: str) -> dict | None:
         return None
     reads = [trace(session, read_id) for read_id in read_ids]
     missing = []
-    # An operation needs a receipt if it was allowed, or recorded-but-not-enforced (observe mode dispatches anyway).
-    needs_receipt = any(d["verdict"] == "allow" or not d.get("enforced", True) for d in decisions)
     statuses = {o["status"] for o in outcomes}
+    # A shadow decision only expects a receipt when a dispatch was actually recorded.
+    needs_receipt = "dispatched" in statuses or any(d["verdict"] == "allow" and d.get("enforced", True) for d in decisions)
     if needs_receipt and not statuses & FINAL_OUTCOMES:
         how = "dispatched, never confirmed" if "dispatched" in statuses else "allowed, no outcome reported"
         missing.append(f"no receipt for {operation_id} ({how})")

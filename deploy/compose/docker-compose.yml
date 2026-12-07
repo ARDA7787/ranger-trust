@@ -1,4 +1,4 @@
-# warpy Docker stack (optional: `warpy up` runs the reference stack without Docker).
+# Services for the Ranger-backed Warpy reference stack.
 #
 # Profiles:
 #   tools-only   Postgres for warpy, Ranger Admin + its DB              (~3 GB RAM)
@@ -7,7 +7,7 @@
 #                then add `--profile pdp` to either profile above.
 #
 #   docker compose -f deploy/compose/docker-compose.yml --profile tools-only up -d
-#   docker compose -f deploy/compose/docker-compose.yml --profile full up -d
+#   docker compose -f deploy/compose/docker-compose.yml --profile full --profile pdp up -d
 #
 # Every password below is a well-known local-development default. Never reuse them.
 # Image versions are pinned; see deploy/README.md for how they were checked.
@@ -83,7 +83,7 @@ services:
       retries: 40
       start_period: 120s
 
-  # Ranger 2.9 PDP (authorizeMulti). Image built locally, see deploy/README.md.
+  # Ranger 2.9 PDP. The image is built from the signed Apache release.
   ranger-pdp:
     image: warpy/ranger-pdp:2.9.0
     profiles: ["pdp"]
@@ -96,7 +96,7 @@ services:
     volumes:
       - ./ranger/ranger-pdp-site.xml:/opt/ranger/pdp/conf/ranger-pdp-site.xml:ro
     ports:
-      - "6500:6500"
+      - "127.0.0.1:6500:6500"
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:6500/health/ready >/dev/null"]
       interval: 15s
@@ -104,7 +104,7 @@ services:
       retries: 20
       start_period: 30s
 
-  # Trino with its built-in Ranger access control (candidate data path, ADR 006).
+  # Trino enforces the native Ranger row filters and column masks.
   trino:
     image: trinodb/trino:476
     profiles: ["full"]
@@ -115,13 +115,16 @@ services:
       ranger:
         condition: service_healthy
     volumes:
+      - ./trino/config.properties:/etc/trino/config.properties:ro
+      - ./trino/identity:/etc/trino/identity:ro
+      - ./trino/tls:/etc/trino/tls:ro
       - ./trino/access-control.properties:/etc/trino/access-control.properties:ro
       - ./trino/ranger-trino-security.xml:/etc/trino/ranger-trino-security.xml:ro
       - ./trino/ranger-trino-audit.xml:/etc/trino/ranger-trino-audit.xml:ro
       - ./trino/catalog/claims.properties:/etc/trino/catalog/claims.properties:ro
       - ./trino/catalog/warpy.properties:/etc/trino/catalog/warpy.properties:ro
     ports:
-      - "8090:8080"
+      - "127.0.0.1:8090:8443"
 
   # Keycloak authenticates humans only (warpy issues grants itself). Realm "acme": maya, dev, sam.
   keycloak:
@@ -129,12 +132,27 @@ services:
     profiles: ["full"]
     command: ["start-dev", "--import-realm"]
     environment:
+      KC_HOSTNAME: http://127.0.0.1:8180
+      KC_HEALTH_ENABLED: "true"
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin-dev
     volumes:
       - ./keycloak/acme-realm.json:/opt/keycloak/data/import/acme-realm.json:ro
     ports:
-      - "8180:8080"
+      - "127.0.0.1:8180:8080"
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -ec
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000;
+          printf 'GET /health/ready HTTP/1.0\r\n\r\n' >&3;
+          read -r result <&3;
+          [[ "$$result" == *" 200 "* ]]
+      interval: 5s
+      timeout: 3s
+      retries: 30
 
 volumes:
   warpy-postgres:

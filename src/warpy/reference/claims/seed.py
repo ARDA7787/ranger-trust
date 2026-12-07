@@ -2,12 +2,9 @@
 
 Two halves:
 
-* ``seed_claims_db(path)`` creates the claims business database: the "existing
-  claims DB" that the data boundary protects. It holds claims, their attachments,
-  case assignments (which adjuster owns which case) and the messages the
-  assistant sends. We use plain sqlite3 here, not the ORM, because the data
-  service runs the parameterized SQL that ``warpy.enforce.data.build_select``
-  returns directly against these tables.
+* ``seed_trino_claims(database_url)`` seeds the PostgreSQL schema that Trino reads
+  through Ranger. ``seed_claims_db(path)`` supplies reference business state and
+  the independent, opt-in legacy credential exercise.
 * ``seed_control(control_url, operator_token, keys)`` registers the scenario in
   warpy-control through its REST API (CONTRACTS §4): tenants, people,
   agents/versions/deployments with their public keys, the claims-system issuer,
@@ -22,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
+from sqlalchemy import create_engine, text
 
 from warpy.core.canonical import digest
 from warpy.core.tokens import generate_private_key_pem, make_jwks, public_jwk
@@ -38,14 +36,14 @@ GATEWAY_ROUTE_ID = "gateway:claims-mcp"
 DEPLOYMENTS = {
     "dep-claims-assistant": (TENANT, "claims-assistant", "Claims assistant", "claims-assistant@1"),
     "dep-doc-specialist": (TENANT, "doc-specialist", "Document specialist", "doc-specialist@1"),
-    "dep-nightly-report": (TENANT, "nightly-report", "Nightly quality report", "nightly-report@1"),
+    "dep-claim-reader": (TENANT, "claim-reader", "Claim document reader", "claim-reader@1"),
     "dep-globex-bot": (OTHER_TENANT, "globex-bot", "Globex bot", "globex-bot@1"),
 }
 BOUNDARIES = {GATEWAY_BOUNDARY: "gateway", DATA_BOUNDARY: "data"}
 
 # principal ID -> (tenant, groups)
 PEOPLE = {
-    "maya": (TENANT, ["claims-adjusters"]),
+    "maya": (TENANT, ["claims-adjusters", "claims-quality"]),
     "dev": (TENANT, ["claims-adjusters"]),
     "sam": (TENANT, ["claims-quality"]),
     "gina": (OTHER_TENANT, ["globex-staff"]),
@@ -135,6 +133,42 @@ def seed_claims_db(db_path: str | Path) -> None:
         )
         conn.executemany("INSERT OR REPLACE INTO attachments VALUES (?, ?, ?, ?)", ATTACHMENTS)
         conn.executemany("INSERT OR REPLACE INTO assignments VALUES (?, ?)", list(ASSIGNMENTS.items()))
+
+
+def seed_trino_claims(database_url: str) -> None:
+    """Populate the claims catalog's PostgreSQL schema and grant access to Trino's connector."""
+    engine = create_engine(database_url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("CREATE SCHEMA IF NOT EXISTS acme"))
+            connection.execute(text(
+                "CREATE TABLE IF NOT EXISTS acme.claims (case_id TEXT PRIMARY KEY, claimant_name TEXT, "
+                "claimant_phone TEXT, claimant_email TEXT, policy_number TEXT, amount DOUBLE PRECISION, "
+                "status TEXT, description TEXT)"
+            ))
+            connection.execute(text(
+                "CREATE TABLE IF NOT EXISTS acme.attachments ("
+                "attachment_id TEXT PRIMARY KEY, case_id TEXT NOT NULL, filename TEXT, content TEXT)"
+            ))
+            connection.execute(text("CREATE TABLE IF NOT EXISTS acme.warpy_policy_probe (marker TEXT NOT NULL)"))
+            connection.execute(text(
+                "INSERT INTO acme.warpy_policy_probe SELECT 'unmasked Ranger probe' "
+                "WHERE NOT EXISTS (SELECT 1 FROM acme.warpy_policy_probe)"
+            ))
+            connection.execute(text(
+                "INSERT INTO acme.claims "
+                "(case_id, claimant_name, claimant_phone, claimant_email, policy_number, amount, status, description) "
+                "VALUES (:case_id, :claimant_name, :claimant_phone, :claimant_email, "
+                ":policy_number, :amount, :status, :description) ON CONFLICT (case_id) DO NOTHING"
+            ), CLAIMS)
+            connection.execute(text(
+                "INSERT INTO acme.attachments (attachment_id, case_id, filename, content) "
+                "VALUES (:attachment_id, :case_id, :filename, :content) ON CONFLICT (attachment_id) DO NOTHING"
+            ), [dict(zip(("attachment_id", "case_id", "filename", "content"), row, strict=True)) for row in ATTACHMENTS])
+            connection.execute(text("GRANT USAGE ON SCHEMA acme TO trino_reader"))
+            connection.execute(text("GRANT SELECT ON acme.claims, acme.attachments, acme.warpy_policy_probe TO trino_reader"))
+    finally:
+        engine.dispose()
 
 
 def seed_control(

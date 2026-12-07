@@ -11,6 +11,7 @@ from warpy.core import events
 from warpy.core.evidence import verify_chain
 from warpy.core.tokens import generate_private_key_pem
 from warpy.enforce.credentials import verify_operation_credential
+from warpy.enforce.gateway import create_gateway_app
 
 from tests.enforce.fake_control import wait_for
 from tests.enforce.fixtures import MAYA_SCOPE, grant_state
@@ -56,7 +57,7 @@ def test_allowed_call_is_recorded_dispatched_and_confirmed(world):
     assert record.subject == "maya" and record.deployment_id == "dep-claims-assistant" and record.run_id == "run-maya"
     assert record.purpose == "claim-review" and record.purpose_version == 3
     assert record.policy_version == "v1"
-    assert record.policy_ids == ["adjusters-use-claims-tools", "assistant-deployment-tools"]
+    assert record.policy_ids == ["101", "102"]
     assert record.authority.seq == world.control.head_seq and record.authority.fresh
     assert record.request_digest == claims.request_digest
     assert record.latency_ms > 0
@@ -112,6 +113,34 @@ def test_grant_inactive_after_revocation_cascades_to_child(world):
     assert denied(world.call("g-spec", "get_claim", {"case_id": "C-184"}))[0] == "grant_inactive"
     # Dev on the same shared deployment keeps working.
     assert "result" in world.call("g-dev", "get_claim", {"case_id": "C-200"})
+
+
+def test_gateway_requires_configured_ranger(world):
+    with pytest.raises(ValueError, match="requires a Ranger PDP URL"):
+        create_gateway_app(world.settings)
+
+
+def test_ranger_unavailable_prevents_dispatch(world, monkeypatch):
+    def unavailable(bundle, requests):
+        raise httpx.ConnectError("Ranger is unavailable")
+
+    monkeypatch.setattr(world.ranger, "authorize", unavailable)
+    assert denied(world.call("g-maya", "get_claim", {"case_id": "C-184"}))[0] == "policy_denied"
+    assert world.upstream_calls == []
+
+
+def test_revocation_while_ranger_is_authorizing_prevents_dispatch(world, monkeypatch):
+    authorize = world.ranger.authorize
+
+    def revoke_during_decision(bundle, requests):
+        results = authorize(bundle, requests)
+        world.control.add(events.GRANT_REVOKED, {"grant_ids": ["g-maya"], "revocation_id": "rvk_1", "reason": "withdrawn"})
+        world.sync()
+        return results
+
+    monkeypatch.setattr(world.ranger, "authorize", revoke_during_decision)
+    assert denied(world.call("g-maya", "get_claim", {"case_id": "C-184"}))[0] == "grant_inactive"
+    assert world.upstream_calls == []
 
 
 def test_policy_unavailable(tmp_path):
@@ -220,13 +249,21 @@ def test_every_deny_is_recorded(world):
 # ----- observe mode -------------------------------------------------------------------
 
 
-def test_observe_mode_records_deny_but_dispatches(tmp_path):
+def test_observe_mode_records_deny_without_dispatch(tmp_path):
     world = World(tmp_path, mode="observe")
     response = world.call("g-maya", "get_claim", {"case_id": "C-200"})
-    assert "result" in response
+    assert response["result"]["verdict"] == "deny"
+    assert response["result"]["_meta"]["warpy/observe"] is True
     [record] = world.log.records()
     assert (record.verdict, record.reason, record.enforced, record.coverage) == ("deny", "out_of_scope", False, "observable")
-    assert len(world.upstream_calls) == 1
+    assert world.upstream_calls == []
+
+
+def test_observe_mode_records_allow_without_dispatch(tmp_path):
+    world = World(tmp_path, mode="observe")
+    result = world.call("g-maya", "get_claim", {"case_id": "C-184"})["result"]
+    assert result["verdict"] == "allow"
+    assert world.upstream_calls == []
 
 
 def test_observe_mode_never_dispatches_invalid_tokens(tmp_path):

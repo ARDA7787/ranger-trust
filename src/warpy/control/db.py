@@ -174,7 +174,7 @@ class Approval(Base):
 
 
 class OutboxEvent(Base):
-    """The ordered change stream. ``seq`` order equals commit order (see store.WRITE_LOCK)."""
+    """The ordered change stream. Store.write serializes allocation through commit."""
 
     __tablename__ = "outbox_events"
     seq: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -200,7 +200,7 @@ class PolicyBundleRow(Base):
     __tablename__ = "policy_bundles"
     tenant: Mapped[str] = mapped_column(String, primary_key=True)
     version: Mapped[str] = mapped_column(String, primary_key=True)
-    # proposed -> active -> superseded (and back to active on rollback)
+    # proposed -> approved -> active -> paused -> superseded
     status: Mapped[str] = mapped_column(String, default="proposed")
     author: Mapped[str] = mapped_column(String)
     approver: Mapped[str | None] = mapped_column(String, nullable=True)

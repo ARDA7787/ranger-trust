@@ -1,4 +1,4 @@
-"""Against a real Ranger Admin from deploy/compose (profile tools-only). Skipped when Ranger is not running.
+"""Exercise live Ranger Admin and, when configured, Ranger PDP.
 
     docker compose -f deploy/compose/docker-compose.yml --profile tools-only up -d
     uv run pytest tests/ranger -m docker
@@ -6,14 +6,18 @@
 
 import copy
 import os
+import time
 from pathlib import Path
 
 import httpx
 import pytest
 
+from warpy.core.bundle import AccessRequest
 from warpy.ranger.admin import RangerAdmin
 from warpy.ranger.compiler import compile_bundle, load_governance
+from warpy.ranger.pdp import RangerPdpClient
 
+PDP_URL = os.environ.get("WARPY_RANGER_PDP_URL")
 RANGER_URL = os.environ.get("WARPY_RANGER_URL", "http://localhost:6080")
 USERNAME = os.environ.get("WARPY_RANGER_USER", "admin")
 PASSWORD = os.environ.get("WARPY_RANGER_PASSWORD", "rangerR0cks!")
@@ -51,11 +55,13 @@ def test_register_apply_and_drift_on_real_ranger(admin):
     live = {p["name"]: p for p in admin.policies("agent-tools")}
     adjusters = live["warpy.dockertest.tools:adjusters-use-claims-tools"]
     assert "warpy-version-d1" in adjusters["policyLabels"]
-    assert adjusters["policyItems"][0]["conditions"] == [{"type": "purposes", "values": ["claim-review"]}]
+    assert adjusters["resources"]["purpose"]["values"] == ["v-claim-review"]
 
     # Regrouping rules onto identical resources must not trip Ranger's uniqueness check.
     changed = copy.deepcopy(gov)
-    changed["tool_access"] = [r for r in changed["tool_access"] if r["name"] != "nightly-deployment-tools"]
+    reviewers = copy.deepcopy(changed["tool_access"][0])
+    reviewers.update(name="pilot-reviewers", groups=["pilot-reviewers"])
+    changed["tool_access"].append(reviewers)
     second = compile_bundle(changed, version="d2")
     summary = admin.apply(second)
     assert summary["deleted"] and summary["created"]
@@ -75,3 +81,40 @@ def test_trino_policies_on_real_ranger():
     assert names["warpy.dockertest.mask.claims.claimant_phone"]["policyType"] == 1
     assert names["warpy.dockertest.rows.claims"]["policyType"] == 2
     admin.close()
+
+
+def test_pdp_enforces_purpose_for_shared_deployment() -> None:
+    if PDP_URL is None:
+        pytest.skip("set WARPY_RANGER_PDP_URL for live PDP conformance")
+    gov = load_governance(REFERENCE)
+    gov["tenant"] = "pdp_smoke"
+    bundle = compile_bundle(gov)
+    admin = RangerAdmin(RANGER_URL, USERNAME, PASSWORD)
+    bearer_token = os.environ.get("WARPY_RANGER_PDP_TOKEN")
+    pdp = RangerPdpClient(PDP_URL, bearer_token=bearer_token)
+    try:
+        admin.apply(bundle)
+        bundle = bundle.model_copy(update={"ranger_policy_versions": admin.policy_versions(bundle)})
+        deadline = time.monotonic() + 30
+        while not pdp.ready(bundle):
+            assert time.monotonic() < deadline, "Ranger did not activate the verified policy revision"
+            time.sleep(0.25)
+
+        tool = AccessRequest(
+            service="agent-tools", access="invoke", user="maya", groups=["claims-adjusters"],
+            resource={"tenant": bundle.tenant, "server": "claims", "tool": "get_claim"},
+            context={"purpose": "claim-review", "deployment": "dep-claims-assistant"},
+        )
+        deployment = tool.model_copy(update={"user": "dep-claims-assistant", "groups": []})
+        mandate = tool.model_copy(update={
+            "user": "mdt-nightly-quality", "groups": ["claims-quality"],
+            "context": {**tool.context, "purpose": "quality-sampling"},
+        })
+        missing_purpose = tool.model_copy(update={"context": {"deployment": "dep-claims-assistant"}})
+        wrong_purpose = tool.model_copy(update={"context": {**tool.context, "purpose": "quality-sampling"}})
+        export = tool.model_copy(update={"resource": {**tool.resource, "tool": "export_case"}})
+        results = pdp.authorize(bundle, [tool, deployment, mandate, missing_purpose, wrong_purpose, export])
+        assert [result.allowed for result in results] == [True, True, True, False, False, False], results
+    finally:
+        pdp.close()
+        admin.close()

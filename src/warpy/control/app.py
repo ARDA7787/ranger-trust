@@ -5,7 +5,10 @@ database connection), so ``warpy up``, the acceptance tests and unit tests can
 each start as many independent control planes as they need.
 """
 
+from __future__ import annotations
+
 from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING
 
 from fastapi import Depends, FastAPI
 
@@ -16,18 +19,34 @@ from warpy.control.settings import ControlSettings
 from warpy.control.store import Store, get_store
 
 
-def create_app(settings: ControlSettings) -> FastAPI:
+if TYPE_CHECKING:
+    from warpy.ranger.pdp import RangerPdpClient
+
+
+def create_app(settings: ControlSettings, *, ranger_client: RangerPdpClient | None = None) -> FastAPI:
     store = Store(settings)
+    owns_ranger_client = ranger_client is None and settings.ranger_pdp_url is not None
+    if owns_ranger_client:
+        from warpy.ranger.pdp import RangerPdpClient
+
+        token = settings.ranger_pdp_bearer_token
+        ranger_client = RangerPdpClient(
+            str(settings.ranger_pdp_url), bearer_token=token.get_secret_value() if token else None
+        )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        # Starlette lifespans are async by design; this one only closes the store.
-        yield
-        store.close()
+        try:
+            yield
+        finally:
+            store.close()
+            if owns_ranger_client and ranger_client is not None:
+                ranger_client.close()
 
     app = FastAPI(title="warpy-control", version="0.1.0", lifespan=lifespan)
     app.state.settings = settings
     app.state.store = store
+    app.state.ranger_client = ranger_client
 
     @app.get("/healthz")
     def healthz(store: Store = Depends(get_store)) -> dict:

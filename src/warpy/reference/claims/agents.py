@@ -6,15 +6,12 @@ repeatable. Swapping a node for an LLM call changes nothing about governance,
 because every tool call still goes through ``GovernedRun.call_tool`` and is
 decided by the gateway at the moment it runs.
 
-* Claims assistant (``dep-claims-assistant``, shared by Maya and Dev):
-  get_claim -> delegate to the document specialist -> summarize -> send_summary
-  to the adjuster inbox.
-* Document specialist (``dep-doc-specialist``): runs under a child grant
-  narrowed to ``read_documents`` on one case.
-* Nightly quality report (``dep-nightly-report``, mandate ``mdt-nightly-quality``):
-  get_claim on a sample of cases. Its output is de-identified because the
-  quality-sampling purpose masks the claimant fields at the data boundary; the
-  job itself does nothing special.
+* Claims assistant prepares a summary after reading a claim and asking a
+  specialist for its documents. The approved summary goes to that case's workspace.
+* The specialist delegates document access to a separate reader. Both grants
+  cover a single case and the reader cannot delegate.
+* The nightly report uses the same deployment under its own mandate. Ranger
+  masks claimant information at the data boundary.
 
 Each function takes a ready GovernedRun, so tests and the demo decide how the
 run was started.
@@ -23,12 +20,15 @@ run was started.
 from collections.abc import Callable
 from typing import TypedDict
 
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
 
 from warpy.sdk.client import GovernedRun
 
+ASSISTANT_DEPLOYMENT = "dep-claims-assistant"
 SPECIALIST_DEPLOYMENT = "dep-doc-specialist"
-SUMMARY_RECIPIENT = "adjuster-inbox"
+READER_DEPLOYMENT = "dep-claim-reader"
 
 
 class ReviewState(TypedDict, total=False):
@@ -39,34 +39,25 @@ class ReviewState(TypedDict, total=False):
     message: dict
 
 
-class SpecialistState(TypedDict, total=False):
-    case_id: str
-    documents: list[dict]
-
-
 class QualityState(TypedDict, total=False):
     case_ids: list[str]
     claims: list[dict]
     report: list[dict]
 
 
-def specialist_scope(case_id: str) -> dict:
-    """The narrowed child scope: read documents of this one case, results to the agent only."""
+def reader_scope(case_id: str) -> dict:
+    """Read only documents for this case and return them only to the caller."""
     return {"tools": ["claims/read_documents"], "resources": [f"case:{case_id}"], "recipients": ["agent"]}
 
 
-def build_doc_specialist(run: GovernedRun):
-    """One-node graph: read the documents of a case under the child grant."""
+def specialist_scope(case_id: str) -> dict:
+    """Allow the specialist to hand the same narrow read to one reader."""
+    return {**reader_scope(case_id), "can_delegate": True, "max_depth": 1, "max_children": 1}
 
-    def read_documents(state: SpecialistState) -> SpecialistState:
-        result = run.call_tool("claims/read_documents", {"case_id": state["case_id"]})
-        return {"documents": result["structuredContent"]["documents"]}
 
-    builder = StateGraph(SpecialistState)
-    builder.add_node("read_documents", read_documents)
-    builder.add_edge(START, "read_documents")
-    builder.add_edge("read_documents", END)
-    return builder.compile()
+def summary_arguments(case_id: str, summary: str) -> dict[str, str]:
+    """The immutable arguments shared by approval and execution of a summary."""
+    return {"case_id": case_id, "recipient": f"case-workspace:{case_id}", "summary": summary}
 
 
 def summarize(claim: dict, documents: list[dict]) -> str:
@@ -81,20 +72,23 @@ def summarize(claim: dict, documents: list[dict]) -> str:
 
 
 class ClaimsAssistant:
-    """The shared claims assistant. ``children`` collects the specialist runs it delegated to."""
+    """The shared claims assistant and the specialist and reader runs launched for it."""
 
-    def __init__(self, run: GovernedRun, specialist_key_pem: str, specialist_deployment: str = SPECIALIST_DEPLOYMENT,
-                 after_delegate: Callable[[GovernedRun], None] | None = None):
-        """``after_delegate(child)`` runs right after the child grant is issued, before the
-        child calls any tool. The demo uses it to wait until the boundaries have seen
-        the new grant (they learn about it through the change stream, a few ms later)."""
+    def __init__(
+        self, run: GovernedRun, specialist_key_pem: str, reader_key_pem: str, *,
+        after_delegate: Callable[[GovernedRun], None] | None = None,
+    ) -> None:
+        """The callback lets the demo wait for replicas after each delegation."""
         self.run = run
         self.specialist_key_pem = specialist_key_pem
-        self.specialist_deployment = specialist_deployment
+        self.reader_key_pem = reader_key_pem
         self.after_delegate = after_delegate
         self.children: list[GovernedRun] = []
+        self.readers: list[GovernedRun] = []
 
-    def graph(self, checkpointer=None, pause_before_send: bool = False):
+    def graph(
+        self, checkpointer: BaseCheckpointSaver | None = None, pause_before_send: bool = False
+    ) -> CompiledStateGraph:
         """Compile the graph. ``pause_before_send`` leaves the send step queued at a checkpoint."""
 
         def fetch_claim(state: ReviewState) -> ReviewState:
@@ -102,18 +96,23 @@ class ClaimsAssistant:
             return {"claim": result["structuredContent"]["claim"]}
 
         def delegate_documents(state: ReviewState) -> ReviewState:
-            child = self.run.delegate(self.specialist_deployment, self.specialist_key_pem, specialist_scope(state["case_id"]))
-            self.children.append(child)
+            case_id = state["case_id"]
+            specialist = self.run.delegate(SPECIALIST_DEPLOYMENT, self.specialist_key_pem, specialist_scope(case_id))
+            self.children.append(specialist)
             if self.after_delegate is not None:
-                self.after_delegate(child)
-            result = build_doc_specialist(child).invoke({"case_id": state["case_id"]})
-            return {"documents": result["documents"]}
+                self.after_delegate(specialist)
+            reader = specialist.delegate(READER_DEPLOYMENT, self.reader_key_pem, reader_scope(case_id))
+            self.readers.append(reader)
+            if self.after_delegate is not None:
+                self.after_delegate(reader)
+            result = reader.call_tool("claims/read_documents", {"case_id": case_id})
+            return {"documents": result["structuredContent"]["documents"]}
 
         def write_summary(state: ReviewState) -> ReviewState:
             return {"summary": summarize(state["claim"], state["documents"])}
 
         def send(state: ReviewState) -> ReviewState:
-            args = {"case_id": state["case_id"], "recipient": SUMMARY_RECIPIENT, "summary": state["summary"]}
+            args = summary_arguments(state["case_id"], state["summary"])
             result = self.run.call_tool("claims/send_summary", args)
             return {"message": result["structuredContent"]}
 
@@ -134,7 +133,7 @@ class ClaimsAssistant:
         return self.graph().invoke({"case_id": case_id})
 
 
-def build_nightly_quality(run: GovernedRun):
+def build_nightly_quality(run: GovernedRun) -> CompiledStateGraph:
     """Graph for the nightly quality report: fetch each sampled claim, then tabulate."""
 
     def fetch_claims(state: QualityState) -> QualityState:

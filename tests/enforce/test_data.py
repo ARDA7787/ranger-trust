@@ -1,6 +1,5 @@
-"""The data boundary: allow, every deny reason of CONTRACTS §6, and build_select on real SQLite."""
+"""The data boundary: allow, every deny reason of CONTRACTS §6."""
 
-import sqlite3
 import time
 
 import pytest
@@ -11,12 +10,13 @@ from warpy.core.claims import GrantClaims
 from warpy.core.tokens import generate_private_key_pem, unverified_claims
 from warpy.enforce.auth import JwksCache
 from warpy.enforce.credentials import mint_operation_credential
-from warpy.enforce.data import ReadDecider, ReadRequest, build_select
+from warpy.enforce.data import ReadDecider, ReadRequest
 from warpy.enforce.evidence_log import EvidenceLog
-from warpy.enforce.policy import LocalPolicyEngine
+from warpy.enforce.decide import Denied
 from warpy.enforce.replica import Replica
 
 from tests.enforce.fake_control import FakeControl
+from tests.enforce.fake_ranger import fixture_ranger
 from tests.enforce.fixtures import acme_bundle, grant_token, seed
 
 GATEWAY, DATA = "gateway-1", "claims-data-1"
@@ -35,16 +35,16 @@ class DataWorld:
             self.replica.sync_once()
         self.log = EvidenceLog(tmp_path / "data.db")
         jwks = JwksCache("http://testserver/v1/boundaries/jwks", client=TestClient(self.control.app()))
-        self.decider = ReadDecider(DATA, self.replica, LocalPolicyEngine(), self.log, jwks)
+        self.decider = ReadDecider(DATA, self.replica, fixture_ranger(), self.log, jwks)
 
     def credential(self, grant_id: str, tool: str = "get_claim", args: dict | None = None, recipient: str = "agent",
-                   *, key: str | None = None, kid: str = GATEWAY, manifest: bool = True) -> str:
+                   *, key: str | None = None, kid: str = GATEWAY, manifest: bool = True, policy_version: str = "v1") -> str:
         grant = GrantClaims.model_validate(unverified_claims(grant_token(self.control, grant_id)))
         args = args or {"case_id": "C-184"}
         return mint_operation_credential(
             boundary_id=kid, key_pem=key or self.gateway_key, grant=grant, operation_id="op_tool_1", server="claims",
             tool_name=tool, tool=BUNDLE.tools[f"claims/{tool}"] if manifest else None, args=args,
-            resource=f"case:{args['case_id']}", recipient=recipient, request_digest="sha256:x", policy_version="v1",
+            resource=f"case:{args['case_id']}", recipient=recipient, request_digest="sha256:x", policy_version=policy_version,
             chain_expires_at=time.time() + 600,
         )
 
@@ -71,7 +71,7 @@ def test_allowed_read_has_restrictions_and_linked_record(world):
     assert record.operation_id == decision.read_operation_id != "op_tool_1"
     assert record.parent_operation_id == "op_tool_1" and record.workflow_id == "g-maya"
     assert record.action == "read:claims" and record.resource == "case:C-184" and record.recipient == "agent"
-    assert record.policy_ids == ["adjusters-read-claims", "claims-deployments-read"]
+    assert record.policy_ids == ["106", "107"]
     assert record.restrictions == decision.restrictions
 
 
@@ -89,8 +89,11 @@ def test_invalid_credential(world):
     assert world.read(world.credential("g-maya", manifest=False)).reason == "invalid_credential"
     # Signed by a key control does not know.
     assert world.read(world.credential("g-maya", key=generate_private_key_pem())).reason == "invalid_credential"
-    # The data boundary itself is not a gateway.
+    # A registered boundary still needs to be in the allowlist of gateway issuers.
     assert world.read(world.credential("g-maya", key=world.data_key, kid=DATA)).reason == "invalid_credential"
+    other_key = generate_private_key_pem()
+    world.control.register_boundary("other-data", other_key)
+    assert world.read(world.credential("g-maya", key=other_key, kid="other-data")).reason == "invalid_credential"
     assert all(r.verdict == "deny" for r in world.log.records())
 
 
@@ -106,6 +109,20 @@ def test_grant_inactive_uses_only_the_presented_grant(world):
     assert world.read(world.credential("g-maya")).reason == "grant_inactive"
     assert world.read(world.credential("g-spec")).reason == "grant_inactive"
     assert world.read(world.credential("g-rogue")).reason != "grant_inactive"  # another grant of Maya's is unaffected
+
+
+def test_read_rechecks_authority_after_the_decision(world):
+    decision = world.read(world.credential("g-maya"))
+    assert decision.allowed
+    world.decider.check_before_read(decision)
+    world.control.add(events.GRANT_REVOKED, {"grant_ids": ["g-maya"], "revocation_id": "rvk_1", "reason": "withdrawn"})
+    world.replica.sync_once()
+    with pytest.raises(Denied, match="stale_authority"):
+        world.decider.check_before_read(decision)
+
+
+def test_credential_requires_current_bundle(world):
+    assert world.read(world.credential("g-maya", policy_version="v0")).reason == "policy_unavailable"
 
 
 def test_policy_unavailable(tmp_path):
@@ -149,65 +166,3 @@ def test_evidence_unavailable(world):
     world.log.close()
     decision = world.read(world.credential("g-maya"))
     assert (decision.verdict, decision.reason, decision.restrictions) == ("deny", "evidence_unavailable", {})
-
-
-# ----- build_select -------------------------------------------------------------------
-
-
-@pytest.fixture
-def claims_db():
-    db = sqlite3.connect(":memory:")
-    db.execute("CREATE TABLE claims (case_id TEXT, claimant_name TEXT, claimant_phone TEXT, claimant_email TEXT, policy_number TEXT, amount REAL, status TEXT, description TEXT)")
-    db.executemany(
-        "INSERT INTO claims VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        [
-            ("C-184", "Ana Ruiz", "555-0101-1234", "ana@example.com", "P-1", 1200.0, "open", "hail"),
-            ("C-185", "Bo Lee", "555-0102-5678", "bo@example.com", "P-2", 300.0, "open", "flood"),
-            ("C-200", "Cy Dee", "555-0103-9999", "cy@example.com", "P-3", 50.0, "closed", "theft"),
-        ],
-    )
-    return db
-
-
-def test_build_select_applies_masks_and_row_filter_in_sql(claims_db):
-    restrictions = {
-        "rows": ["case:C-184"],
-        "columns": ["case_id", "claimant_name", "claimant_phone", "claimant_email", "amount"],
-        "masks": {"claimant_name": "null", "claimant_phone": "partial", "claimant_email": "redact"},
-    }
-    sql, params = build_select(BUNDLE.datasets["claims"], restrictions)
-    assert params == ["C-184"] and "?" in sql
-    rows = claims_db.execute(sql, params).fetchall()
-    assert rows == [("C-184", None, "***1234", "***", 1200.0)]
-    names = [d[0] for d in claims_db.execute(sql, params).description]
-    assert names == restrictions["columns"]
-
-
-def test_build_select_multiple_rows_and_injection_stays_a_parameter(claims_db):
-    dataset = BUNDLE.datasets["claims"]
-    sql, params = build_select(dataset, {"rows": ["case:C-184", "case:C-185"], "columns": ["case_id"], "masks": {}})
-    assert sorted(claims_db.execute(sql, params).fetchall()) == [("C-184",), ("C-185",)]
-    sql, params = build_select(dataset, {"rows": ["case:C-184' OR '1'='1"], "columns": ["case_id"], "masks": {}})
-    assert claims_db.execute(sql, params).fetchall() == []
-
-
-@pytest.mark.parametrize(
-    "restrictions",
-    [
-        {"rows": [], "columns": ["case_id"]},  # never an unfiltered query
-        {"rows": ["case:C-184"], "columns": []},
-        {"rows": ["case:C-184"], "columns": ["not_a_column"]},
-        {"rows": ["case:C-184"], "columns": ['case_id" FROM x; --']},
-        {"rows": ["user:C-184"], "columns": ["case_id"]},  # wrong resource type
-        {"rows": ["case:C-184"], "columns": ["case_id"], "masks": {"case_id": "hash"}},
-    ],
-)
-def test_build_select_rejects_unsafe_input(restrictions):
-    with pytest.raises(ValueError):
-        build_select(BUNDLE.datasets["claims"], restrictions)
-
-
-def test_build_select_rejects_unsafe_table_name():
-    dataset = BUNDLE.datasets["claims"].model_copy(update={"table": "claims; DROP TABLE x"})
-    with pytest.raises(ValueError):
-        build_select(dataset, {"rows": ["case:C-184"], "columns": ["case_id"]})

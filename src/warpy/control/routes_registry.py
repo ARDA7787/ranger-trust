@@ -97,7 +97,9 @@ def create_tenant(body: TenantIn, store: Store = Depends(get_store), _: Operator
 
 
 @router.post("/v1/principals")
-def upsert_principal(body: PrincipalIn, store: Store = Depends(get_store), _: OperatorIdentity = Depends(responder)) -> dict:
+def upsert_principal(
+    body: PrincipalIn, store: Store = Depends(get_store), operator: OperatorIdentity = Depends(responder)
+) -> dict:
     with store.write() as session:
         require_tenant(session, body.tenant)
         principal = session.get(db.Principal, body.id)
@@ -106,10 +108,13 @@ def upsert_principal(body: PrincipalIn, store: Store = Depends(get_store), _: Op
         if principal is None:
             principal = db.Principal(id=body.id, tenant=body.tenant)
             session.add(principal)
-        principal.kind, principal.groups, principal.status = body.kind, body.groups, body.status
-        state = states.principal_state(principal).model_dump(mode="json")
-        append_event(session, body.tenant, events.PRINCIPAL_UPDATED, state)
-    return state
+        principal.kind, principal.groups = body.kind, body.groups
+        if body.status == "disabled" and principal.status == "active":
+            revocation.disable_principal(session, principal, requested_by=operator.name)
+        else:
+            principal.status = body.status
+            append_event(session, body.tenant, events.PRINCIPAL_UPDATED, states.principal_state(principal).model_dump(mode="json"))
+    return states.principal_state(principal).model_dump(mode="json")
 
 
 @router.get("/v1/principals")

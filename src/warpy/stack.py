@@ -35,19 +35,32 @@ TOKENS = {
 }
 
 
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+def bind_sockets(ports: dict[str, int] | None = None) -> dict[str, socket.socket]:
+    """Bind every component's socket before anything starts (``ports=None``: any free ports).
+
+    Why: choosing a free port and binding it later races with the outbound
+    connections the stack opens in between, which can take that same port.
+    """
+    sockets: dict[str, socket.socket] = {}
+    try:
+        for name in DEFAULT_PORTS:
+            sock = sockets[name] = socket.socket()
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # allow a quick restart
+            sock.bind(("127.0.0.1", ports[name] if ports else 0))
+    except BaseException:
+        for sock in sockets.values():
+            sock.close()
+        raise
+    return sockets
 
 
 class _Server:
-    """One uvicorn server running in a daemon thread."""
+    """One uvicorn server running in a daemon thread on an already bound socket."""
 
-    def __init__(self, name: str, app, port: int) -> None:
+    def __init__(self, name: str, app, sock: socket.socket) -> None:
         self.name = name
-        self.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-        self.thread = threading.Thread(target=self.server.run, name=f"warpy-{name}", daemon=True)
+        self.server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+        self.thread = threading.Thread(target=self.server.run, kwargs={"sockets": [sock]}, name=f"warpy-{name}", daemon=True)
 
     def start(self) -> None:
         self.thread.start()
@@ -114,20 +127,22 @@ def start_stack(base_dir: str | Path, ports: dict[str, int] | None = None) -> St
         raise ValueError(f"use an empty directory for the reference stack: {base}")
     services = RangerServices.from_environment()
     claims_url = postgres_url("WARPY_CLAIMS_DATABASE_URL")
-    ports = ports or {name: free_port() for name in DEFAULT_PORTS}
-    urls = {name: f"http://127.0.0.1:{ports[name]}" for name in DEFAULT_PORTS}
     keys = Keys.generate()
     claims_db = str(base / "claims.db")
     stack = Stack(
-        base_dir=base, urls=urls, tokens=dict(TOKENS), keys=keys,
+        base_dir=base, urls={}, tokens=dict(TOKENS), keys=keys,
         shared_api_key=secrets.token_urlsafe(24), bundle_version="", trino=services.trino_reader(),
     )
+    sockets: dict[str, socket.socket] = {}
     try:
+        sockets = bind_sockets(ports)
+        urls = stack.urls
+        urls.update({name: f"http://127.0.0.1:{sock.getsockname()[1]}" for name, sock in sockets.items()})
         control_settings = ControlSettings(
             database_url=services.database_url, operator_tokens=dev_operator_tokens(),
             ranger_pdp_url=services.pdp_url, ranger_pdp_bearer_token=services.pdp_bearer_token,
         )
-        _start(stack, "control", create_control_app(control_settings), ports)
+        _start(stack, "control", create_control_app(control_settings), sockets)
         health = stack.http.get(f"{urls['control']}/healthz")
         health.raise_for_status()
         if health.json()["head_seq"] != 0:
@@ -145,15 +160,15 @@ def start_stack(base_dir: str | Path, ports: dict[str, int] | None = None) -> St
             upstreams={"claims": urls["mcp"]}, log_path=str(base / "gateway-1.log.db"),
             ranger_pdp_url=services.pdp_url, ranger_pdp_bearer_token=services.pdp_bearer_token,
         )
-        _start(stack, "gateway", create_gateway_app(gateway_settings), ports)
-        _start(stack, "mcp", mcp_server.create_app(urls["data"], f"{urls['control']}/v1/boundaries/jwks", claims_db), ports)
+        _start(stack, "gateway", create_gateway_app(gateway_settings), sockets)
+        _start(stack, "mcp", mcp_server.create_app(urls["data"], f"{urls['control']}/v1/boundaries/jwks", claims_db), sockets)
         data_settings = data_service.DataServiceSettings(
             boundary_id=DATA_BOUNDARY, control_url=urls["control"], key_pem=keys.boundaries[DATA_BOUNDARY],
             db_path=claims_db, shared_api_key=stack.shared_api_key, log_path=str(base / "claims-data-1.log.db"),
             legacy_enabled=True, admin_tokens=[TOKENS["responder"]],
             ranger_pdp_url=services.pdp_url, ranger_pdp_bearer_token=services.pdp_bearer_token,
         )
-        _start(stack, "data", data_service.create_app(data_settings, reader=stack.trino), ports)
+        _start(stack, "data", data_service.create_app(data_settings, reader=stack.trino), sockets)
         keycloak_issuer = os.environ.get("WARPY_KEYCLOAK_ISSUER") or None
         business_app = business.create_app(
             keys.claims_system, claims_db, urls["control"], TOKENS["claims_system"],
@@ -162,16 +177,18 @@ def start_stack(base_dir: str | Path, ports: dict[str, int] | None = None) -> St
             keycloak_subjects=business.KEYCLOAK_SUBJECTS,
             allow_demo_identity=keycloak_issuer is None,
         )
-        _start(stack, "business", business_app, ports)
+        _start(stack, "business", business_app, sockets)
         stack.wait_synced(timeout=20)
     except BaseException:
         stack.stop()
+        for sock in sockets.values():  # those whose server never started
+            sock.close()
         raise
     return stack
 
 
-def _start(stack: Stack, name: str, app, ports: dict[str, int]) -> None:
-    server = _Server(name, app, ports[name])
+def _start(stack: Stack, name: str, app, sockets: dict[str, socket.socket]) -> None:
+    server = _Server(name, app, sockets[name])
     stack.servers.append(server)
     server.start()
 

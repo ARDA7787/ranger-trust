@@ -958,6 +958,8 @@ Public deny reason codes stay `policy_denied` (or `deployment_denied`), while `D
     - For `tool_calls_per_hour[T]`, `support = count(eligible workflows in cohort with >= 1 call to T)`. Record `tool_samples[T] = support`. Only include `T` in `p99.tool_calls_per_hour` (and evaluate numeric ratio checks for `T`) when `support >= min_samples`; low-support tools remain listed in `seen_tools` so invoking them does not raise `unseen_tool`.
     - Any feature with `p99 == 0.0` (such as `denials_per_minute` when healthy runs had 0 denials) is ineligible for ratio flagging and learned denial: a zero p99 or insufficient coverage **never** causes an immediate denial.
 - **Runtime deviation evaluation (`deviations`)**:
+  - **What `observed` counts**: `UsageSnapshot` holds committed counts that exclude the candidate. For usage features, `observed` includes it (`count + 1`; distinct resources add `0` when `resource_seen`). For `denials_per_minute`, `observed` is the earlier qualifying denials, because the candidate is not yet a denial. The same definition applies to `BehaviorAnnotation.observed` for declared limits.
+  - **Every eligible feature is reported**: all features over threshold flag, not only the first. **Flag order** is `unseen_tool`, `calls_per_minute`, `calls_per_workflow`, `distinct_resources_per_workflow`, `denials_per_minute`, `tool_calls_per_hour`. When several features exceed learned deny thresholds, the first in this order sets `limit` and `limit_source`.
   - **Flag-only default**: Evaluates only against an approved `BaselineEntry` for `f"{purpose}@{purpose_version}"`.
     - **Unseen tool**: An authorized tool not in `baseline.seen_tools` emits `BehaviorFlag(feature="unseen_tool", kind="unseen_tool", observed=tool, tool=tool)` and allows dispatch.
     - **Numeric ratio flag**: For each eligible feature (`p99 > 0.0`, and for `tool_calls_per_hour` also `tool_samples[tool] >= min_samples`), when candidate `observed > flag_ratio * p99` (strictly greater; `observed == flag_ratio * p99` does not flag), emits `BehaviorFlag(feature=..., kind="ratio_exceeded", ...)`. Flags are recorded on `DecisionRecord.behavior.flags` and never suspend runs or add strikes.
@@ -966,7 +968,7 @@ Public deny reason codes stay `policy_denied` (or `deployment_denied`), while `D
     2. Eligible baseline (`p99 > 0.0`, `sample_count >= min_samples`, and `tool_samples >= min_samples` for `tool_calls_per_hour`),
     3. Matching `declared_cap is not None` for that runtime scope,
     4. Documented held-out validation replay in the governance PR before `apply -> approve`.
-    Effective threshold = `min(declared_cap, max(reviewed_floor, deny_ratio * p99))`. When `observed > threshold`, denies with `reason="behavior_limit"`, `rule="learned_deny"`, `limit=threshold`, `limit_source=f"learned:{feature}"`, adding 1 qualifying strike.
+    Effective threshold = `min(declared_cap, max(reviewed_floor, deny_ratio * p99))`, rounded down to an integer (counts are integers, so this changes no verdict). When `observed > threshold`, denies with `reason="behavior_limit"`, `rule="learned_deny"`, `limit=threshold`, `limit_source=f"learned:{feature}"`, adding 1 qualifying strike.
 - **Learner CLI (`warpy behavior learn --since 14d --file PATH`)**:
   - Fetches tenant export (`GET /v1/evidence/export?tenant=...`), verifies chains/checkpoints locally, parses `--since` duration (`<N>d|h|m|s`, rejecting invalid/non-positive durations), filters locally, drops observe-mode (`enforced=False`) and incomplete-window workflows, reports sample sizes, time range, export coverage notes, and dropped workflow counts, and atomically updates **only** `behavior.baselines` in `--file PATH`, preserving all other sections. Never activates a bundle directly; operators promote via `warpy plan`, `warpy apply`, and `warpy approve` (distinct approver).
 
@@ -1063,17 +1065,18 @@ Public deny reason codes stay `policy_denied` (or `deployment_denied`), while `D
     - `p99 = {"calls_per_minute": 4.0, "calls_per_workflow": 4.0, "distinct_resources_per_workflow": 1.0, "denials_per_minute": 0.0, "tool_calls_per_hour": {"claims/get_claim": 4.0}}`
     - `seen_tools = ["claims/get_claim"]`, `tool_samples = {"claims/get_claim": 50}`
   - Shuffling input order or duplicating any `record_id` produces the exact same `BaselineEntry`.
-- **Runtime evaluation expected outputs** (`declared_cap=30`, `flag_ratio=1.5`, `deny_ratio=3.0`, `flag_threshold = 1.5 * 4.0 = 6.0`, `floor=8`, `learned_deny_threshold = min(30, max(8, 3.0 * 4.0)) = 12`):
+- **Runtime inputs**: one new single-run workflow on one gateway makes 13 `claims/get_claim(case_id="C-184")` calls within 60 s under that baseline. Call `n` therefore has `observed=n` for `calls_per_minute`, `calls_per_workflow` and `tool_calls_per_hour`, and `observed=1` for `distinct_resources_per_workflow`.
+- **Runtime evaluation expected outputs** (`declared_cap=30` for `calls_per_minute`, `flag_ratio=1.5`, `deny_ratio=3.0`, `flag_threshold = 1.5 * 4.0 = 6.0`, `floor=8`, `learned_deny_threshold = min(30, max(8, 3.0 * 4.0)) = 12`). From call 7 on, all three eligible features that exceed the threshold flag, in [§9.8](#98-learned-baselines-learner-cli-and-runtime-deviations-phase-4) flag order: `calls_per_minute`, `calls_per_workflow`, `tool_calls_per_hour` (`tool="claims/get_claim"`). `distinct_resources_per_workflow` (`1 <= 1.5`) and `denials_per_minute` (`p99 == 0.0`) do not flag.
   - **Flag-only (`deny_floors={}`)**:
-    - Call `6` (`observed=6`): **ALLOW**, `flags=[]` (at flag threshold `6.0`).
-    - Call `7` (`observed=7`): **ALLOW**, `flags=[BehaviorFlag(feature="calls_per_minute", kind="ratio_exceeded", observed=7.0, baseline=4.0, threshold=6.0, ratio=1.75)]`.
-    - Call `12` (`observed=12`): **ALLOW**, `flags=[BehaviorFlag(..., observed=12.0, threshold=6.0, ratio=3.0)]`.
-    - Call `13` (`observed=13`): **ALLOW**, `flags=[BehaviorFlag(..., observed=13.0, threshold=6.0, ratio=3.25)]` (allowed under `declared_cap=30`).
+    - Call `6`: **ALLOW**, `flags=[]` (at flag threshold `6.0`).
+    - Call `7`: **ALLOW**, the 3 flags above, each `kind="ratio_exceeded", observed=7.0, baseline=4.0, threshold=6.0, ratio=1.75`.
+    - Call `12`: **ALLOW**, the same 3 flags with `observed=12.0, ratio=3.0`.
+    - Call `13`: **ALLOW**, the same 3 flags with `observed=13.0, ratio=3.25` (allowed under `declared_cap=30`).
   - **Opt-in learned denial (`deny_floors={"calls_per_minute": 8}`)**:
     - Call `6`: **ALLOW**, `flags=[]`.
-    - Call `7`: **ALLOW**, 1 `BehaviorFlag` (`calls_per_minute`).
-    - Call `12` (`observed=12`): **ALLOW**, 1 `BehaviorFlag` (`calls_per_minute`, at learned deny threshold `12`).
-    - Call `13` (`observed=13 > 12`): **DENY**, `verdict="deny"`, `reason="behavior_limit"`, `behavior.rule="learned_deny"`, `behavior.observed=13`, `behavior.limit=12`, `behavior.limit_source="learned:calls_per_minute"`, `behavior.strike_added=True`.
+    - Call `7`: **ALLOW**, the same 3 flags.
+    - Call `12`: **ALLOW**, the same 3 flags (`calls_per_minute` is at its learned deny threshold `12`).
+    - Call `13` (`observed=13 > 12`): **DENY**, `verdict="deny"`, `reason="behavior_limit"`, `behavior.rule="learned_deny"`, `behavior.observed=13`, `behavior.limit=12`, `behavior.limit_source="learned:calls_per_minute"`, `behavior.strike_added=True`, with the same 3 flags attached. `calls_per_workflow` and `tool_calls_per_hour` have no floor, so they stay flag-only.
   - **Zero-p99 & unseen tool checks**:
     - Because `p99.denials_per_minute == 0.0`, qualifying denials never trigger an immediate learned denial even if `"denials_per_minute"` were configured in `deny_floors`.
     - An authorized call to `claims/read_documents` (not in `seen_tools`) emits `BehaviorFlag(feature="unseen_tool", kind="unseen_tool", observed="claims/read_documents", tool="claims/read_documents")` and **ALLOWS** dispatch.

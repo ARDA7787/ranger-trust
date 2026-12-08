@@ -319,6 +319,23 @@ def test_revoking_one_grant_leaves_the_other_working(world) -> None:
     assert any(r.reason == "grant_inactive" and r.boundary == "data" for r in log.records())
 
 
+def test_same_unexpired_operation_credential_fails_after_run_suspension_or_revocation(world) -> None:
+    client, replica, log, _ = world
+    maya_token = credential("grt_c184", "claims/get_claim", "C-184", operation_id="op_reusable_maya")
+    other_token = credential("grt_c185", "claims/get_claim", "C-185", operation_id="op_reusable_other")
+    before = read(client, maya_token, "C-184")
+    assert before.status_code == 200
+    replica.state.runs["run_1"].status = "suspended"
+    after = read(client, maya_token, "C-184")
+    assert after.status_code == 403
+    assert after.json()["reason"] == "grant_inactive"
+    assert after.json()["read_operation_id"] != before.json()["receipt"]["read_operation_id"]
+    assert read(client, other_token, "C-185").status_code == 200
+    maya_records = [r for r in log.records() if r.parent_operation_id == "op_reusable_maya"]
+    assert [r.verdict for r in maya_records] == ["allow", "deny"]
+    assert maya_records[1].reason == "grant_inactive"
+
+
 def test_stale_replica_and_bad_credential_fail_closed(world) -> None:
     client, replica, *_ = world
     assert read(client, "not-a-jwt", "C-184").json()["reason"] == "invalid_credential"

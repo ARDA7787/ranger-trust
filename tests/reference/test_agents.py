@@ -66,9 +66,28 @@ def test_queued_send_is_rechecked_when_resumed() -> None:
 
 def test_nightly_report_fetches_each_sampled_case() -> None:
     run = FakeRun("dep-claims-assistant")
-    report = run_nightly_quality(run, ["C-184", "C-200"])
-    assert [row["case_id"] for row in report] == ["C-184", "C-200"]
+    report = run_nightly_quality(run, ["C-184", "C-185", "C-200"])
+    assert [row["case_id"] for row in report] == ["C-184", "C-185", "C-200"]
+    assert run.calls == [
+        ("claims/get_claim", {"case_id": "C-184"}),
+        ("claims/get_claim", {"case_id": "C-185"}),
+        ("claims/get_claim", {"case_id": "C-200"}),
+    ]
     assert set(report[0]) == {"case_id", "status", "amount", "claimant_name", "policy_number"}
+
+
+def test_nightly_report_propagates_tool_denied_without_retrying() -> None:
+    class DeniedFourthRun(FakeRun):
+        def call_tool(self, tool: str, args: dict, operation_id: str | None = None) -> dict:
+            if args.get("case_id") == "C-201":
+                raise ToolDenied("out_of_scope", "op_4", None, "resource 'case:C-201' not in grant scope")
+            return super().call_tool(tool, args, operation_id)
+
+    run = DeniedFourthRun("dep-claims-assistant")
+    with pytest.raises(ToolDenied) as denied:
+        run_nightly_quality(run, ["C-184", "C-185", "C-200", "C-201"])
+    assert denied.value.reason == "out_of_scope"
+    assert [args["case_id"] for _, args in run.calls] == ["C-184", "C-185", "C-200"]
 
 
 def test_demo_reports_missing_duplicate_and_unexpected_outcomes() -> None:

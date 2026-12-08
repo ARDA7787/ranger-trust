@@ -476,23 +476,19 @@ Tests assert on these strings; never rename them.
 
 #### Historical `PolicyBundle` compatibility
 
-- `PolicyBundle` adds `behavior: BehaviorConfig | None = None`.
-- Legacy bundles serialized without `"behavior"` deserialize cleanly with `behavior = None` and round-trip without migration.
-- `PolicyBundle.content_digest()` hashes `self.model_dump(mode="json", exclude=excluded)` where:
-  - When `self.behavior is None`: `excluded = {"version", "ranger_policy_versions", "behavior"}`. Historical bundles with `behavior is None` keep **byte-for-byte identical SHA-256 digests**.
-  - When `self.behavior is not None` (even an empty `BehaviorConfig()` / `{}`): `excluded = {"version", "ranger_policy_versions"}`. `"behavior"` IS included in the canonical JSON hash, so adding, changing, or removing an explicit `behavior` section changes `content_digest()`.
+- `PolicyBundle` adds `behavior: BehaviorConfig | None = Field(default=None, exclude_if=lambda value: value is None)`. An absent section is **left out of every dump**, never written as `"behavior": null`. Phase 1 raises the floor in `pyproject.toml` to `pydantic>=2.12`, which added `exclude_if`.
+- Legacy bundles serialized without `"behavior"` deserialize cleanly with `behavior = None` and dump back byte-for-byte. This matters on the wire: `PolicyBundle` is `extra="forbid"`, so a pre-behavior boundary rejects a snapshot that contains the key at all, even as `null`, and then denies everything as its lease expires.
+- `PolicyBundle.content_digest()` needs **no change**. A bundle without the section keeps an identical SHA-256 digest. An explicit section (even an empty `BehaviorConfig()` / `{}`) is dumped and hashed, so adding, changing, or removing it changes the digest.
 - At runtime, boundaries and control always evaluate via `effective_behavior(bundle, ...)`, which applies built-in `BehaviorDefaults` and `DeviationConfig` defaults even when `bundle.behavior is None`. Upgraded installations therefore enforce conservative built-in defaults immediately against older active bundles.
 
 #### Historical `DecisionRecord` compatibility
 
 - `DecisionRecord` adds two optional fields:
-  - `policy_origin: PolicyOrigin | None = None`
-  - `behavior: BehaviorAnnotation | None = None`
-- `record_hash(record)` omits `"hash"`, plus `"policy_origin"` whenever `record.policy_origin is None`, plus `"behavior"` whenever `record.behavior is None`, before calling `digest(record.model_dump(mode="json", exclude=exclude))`.
-- `_matches_record_hash(record)` accepts:
-  1. `record.hash == record_hash(record)` (covers all current records and all historical records sealed with `"detail"` present), OR
-  2. `record.detail == ""` and `record.hash == digest(record.model_dump(mode="json", exclude=exclude | {"detail"}))` using the same `None`-omission `exclude` set (preserves historical seals created before `"detail"` existed when `"detail"` defaults to `""`).
-- Any modification to `detail`, `policy_origin`, `behavior`, or any other sealed field changes the computed hash or invalidates the `detail == ""` check and is rejected by `verify_chain`.
+  - `policy_origin: PolicyOrigin | None`
+  - `behavior: BehaviorAnnotation | None`
+- Both are declared with the same `Field(default=None, exclude_if=lambda value: value is None)`, so `record_hash` and `_matches_record_hash` need **no change**: a record without them hashes exactly as before, including legacy records sealed before `detail` existed.
+- Any modification to `detail`, `policy_origin`, `behavior`, or any other sealed field changes the computed hash and is rejected by `verify_chain`.
+- **Later additions**: once records or bundles exist, a new field on any sealed or digested model (including `BehaviorAnnotation`, its nested models, and `BehaviorConfig`'s models) must also be omitted while unset, or old seals and digests stop verifying.
 
 ---
 
@@ -661,9 +657,9 @@ Public deny reason codes stay `policy_denied` (or `deployment_denied`), while `D
 - **`warpy.core.bundle`**:
   - `PolicyOrigin = Literal["allowed", "policy_denied", "deployment_denied", "pdp_timeout", "pdp_unreachable", "pdp_invalid_reply", "pdp_stale_revision", "missing_identity"]`
   - `AccessResult`: add `origin: PolicyOrigin | None = None`.
-  - `PolicyBundle`: add `behavior: BehaviorConfig | None = None`.
+  - `PolicyBundle`: add `behavior: BehaviorConfig | None`, omitted from dumps while unset ([§9.1](#91-scope-and-compatibility-phases-0-1-3-5)).
 - **`warpy.core.evidence`**:
-  - `DecisionRecord`: add `policy_origin: PolicyOrigin | None = None`, `behavior: BehaviorAnnotation | None = None`.
+  - `DecisionRecord`: add `policy_origin: PolicyOrigin | None`, `behavior: BehaviorAnnotation | None`, both omitted from dumps while unset ([§9.1](#91-scope-and-compatibility-phases-0-1-3-5)).
 - **Import direction** (no cycles): `behavior_config` ← `bundle` ← `behavior` ← `evidence` ← `baseline`. `PolicyBundle` needs the config models, while the evaluator needs `PolicyBundle` and `PolicyOrigin`, so they cannot share one module.
 - **`warpy.core.behavior_config`** (Phase 1, the governed settings; imports nothing from `bundle`, `behavior`, `evidence` or `baseline`):
   - `BehaviorDefaults` (`extra="forbid"`): `calls_per_minute: StrictInt = 30`, `denials_per_minute: StrictInt = 5`, `calls_per_workflow: StrictInt = 500`, `distinct_resources_per_workflow: StrictInt = 25`, `reads_per_operation: StrictInt = 3`, `children_per_workflow: StrictInt = 20`, `escalate_mandate_after: StrictInt = 3` (all `> 0`).

@@ -93,6 +93,7 @@ app.command("acks")(grants.acks)
 app.command("approve-op")(grants.approve_op)
 
 # ----- evidence -----
+app.command("anomalies")(evidence.anomalies)
 app.command("trace")(evidence.trace)
 app.command("export")(evidence.export)
 evidence_group = group("evidence", "Verify and checkpoint the evidence store.")

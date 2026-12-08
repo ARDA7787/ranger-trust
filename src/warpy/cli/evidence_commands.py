@@ -1,4 +1,4 @@
-"""Evidence commands: trace one operation end to end, export, verify the chains, sign a checkpoint.
+"""Evidence commands: trace one operation end to end, export, verify chains, sign checkpoints and inspect anomalies.
 
 `warpy trace` is how an operator answers "what happened, under whose authority?":
 the tool decision at the gateway, each data read it caused at the data boundary,
@@ -13,7 +13,7 @@ from typing import Any
 import typer
 
 from warpy.cli.client import get_settings
-from warpy.cli.output import FAIL_MARK, OK_MARK, fail, join, print_json, when
+from warpy.cli.output import FAIL_MARK, OK_MARK, fail, join, print_json, print_table, when
 
 # Outcome statuses that close an operation (anything else is still open).
 FINAL_STATUSES = {"confirmed", "failed", "outcome_unknown"}
@@ -151,3 +151,24 @@ def checkpoint(ctx: typer.Context) -> None:
     typer.echo(f"  records    {result.get('count')}")
     typer.echo(f"  head hash  {result.get('head_hash')}")
     typer.echo(f"  signed at  {when(result.get('signed_at'))}")
+
+
+def anomalies(
+    ctx: typer.Context,
+    run_id: str | None = typer.Option(None, "--run", help="Only anomalies for this run."),
+) -> None:
+    """List recorded behavior anomalies for the selected tenant."""
+    settings = get_settings(ctx)
+    records = settings.client().get("/v1/anomalies", {"tenant": settings.tenant, "run_id": run_id})
+    if settings.json_output:
+        print_json(records)
+        return
+    print_table(
+        ["COMMITTED", "ID", "RUN", "BOUNDARY", "RULE", "OBSERVED", "LIMIT", "ACTION"],
+        [
+            [when(record["committed_at"]), record["anomaly_id"], record["run_id"], record["boundary_id"],
+             record["rule"], str(record["observed"]), str(record["threshold"]), record["action_taken"]]
+            for record in records
+        ],
+        f"No behavior anomalies for tenant {settings.tenant}.",
+    )

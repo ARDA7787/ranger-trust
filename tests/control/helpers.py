@@ -279,6 +279,20 @@ class Harness:
         assert response.status_code == 200, response.text
         return response.json()
 
+    def globex_grant(self) -> dict:
+        bundle = acme_bundle(quality=False)
+        bundle.update(tenant="globex", policies=[])
+        self.activate(bundle)
+        self.post(
+            "/v1/issuers",
+            {
+                "id": "claims-system",
+                "tenant": "globex",
+                "jwks": make_jwks(public_jwk(self.key("claims-system"), "claims-1")),
+            },
+        )
+        return self.task_grant(deployment="dep-globex-bot", sub="gina", tenant="globex")
+
     def mandate_grant(self, mandate_id: str = "mdt-nightly-quality", deployment: str = "dep-nightly-report"):
         return self.exchange(mandate_id, TOKEN_TYPE_MANDATE, deployment)
 

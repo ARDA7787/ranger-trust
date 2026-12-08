@@ -598,6 +598,14 @@ behavior:
 3. **Control (`POST /oauth/token`)**:
    - `3b` (mandate): verifies actor, mandate, active bundle, sponsor, review date, purpose, and `active_hours_utc`. Out-of-window returns OAuth `400 invalid_grant`, creates **0** runs/grants, and adds **0** strikes.
    - `3c` (delegation): validates parent & child context, queries Ranger PDP (`delegate`, typed `PolicyOrigin`), then in `Store.write()` rechecks context, `max_depth`, `max_children`, `max_active_descendants`, cumulative `children_per_workflow`, and scope narrowing.
+   - `3a` and `3c` do not check `active_hours_utc`. A purpose schedule is enforced when those grants are used, at every tool and data admission.
+
+#### Rule order when several limits fail
+
+The first failing rule sets `behavior.rule`, `observed` and `limit`; one attempt adds at most one strike.
+
+- Gateway step `8a`: `active_hours_utc`, `calls_per_minute`, `calls_per_workflow`, `distinct_resources_per_workflow`, `tool_calls_per_hour`, `calls_per_day`, then `learned_deny`. The schedule is first so that a closed window never counts as probing.
+- Data step `7a`: `active_hours_utc`, then `reads_per_operation`.
 
 #### Already-locally-contained behavior and ancestor invalidation
 
@@ -623,6 +631,8 @@ behavior:
 | `"pdp_stale_revision"` | `policy.version != bundle.ranger_policy_versions.get(str(policy.id))` | **No (0 strikes)** |
 | `"missing_identity"` | Principal or mandate absent from `AuthorityState` (or missing required request tenant/context) before/during PDP request | **No (0 strikes)** |
 
+The PDP client answers one request at a time and cannot tell a subject request from a deployment request, so it returns `"policy_denied"` for any genuine refusal. The caller (`ask_policy`) relabels it `"deployment_denied"` when the refused request is the deployment one.
+
 Public deny reason codes stay `policy_denied` (or `deployment_denied`), while `DecisionRecord.policy_origin` (and additive error `data["policy_origin"]`) distinguishes genuine policy refusals from infrastructure/stale failures.
 
 #### Qualifying vs. non-qualifying denial table
@@ -643,9 +653,10 @@ Public deny reason codes stay `policy_denied` (or `deployment_denied`), while `D
 
 #### Containment preservation, observe mode, and control exchange commit rules
 
-- **Preserving primary reason on containment**: When the N-th qualifying denial triggers local containment (`denial_count == denials_per_minute`), the decision keeps its **primary `reason`** (e.g. `out_of_scope`, `unknown_tool`, `policy_denied`, `behavior_limit`), and attaches `containment` (`ContainmentInfo`) to both `DecisionRecord.behavior.containment` and error `data["containment"]`.
+- **Preserving primary reason on containment**: When the N-th qualifying denial triggers local containment (`denial_count >= denials_per_minute` on a run not yet contained; `>=` so that a lowered limit still contains), the decision keeps its **primary `reason`** (e.g. `out_of_scope`, `unknown_tool`, `policy_denied`, `behavior_limit`), and attaches `containment` (`ContainmentInfo`) to both `DecisionRecord.behavior.containment` and error `data["containment"]`. `ContainmentInfo.triggered_rule` is `behavior.rule` when that denial was `behavior_limit`, otherwise its `reason`. `is_qualifying_denial`'s `same_op_approval_denials_in_minute` counts **earlier** `approval_required` denials of that operation, so `0` is exempt.
 - **Observe mode (`mode="observe"`)**: Runs an isolated simulated behavior evaluation over observe-only state and records `enforced=False`, `coverage="observable"` with `DecisionRecord.behavior` populated (`simulated_deny=True` if behavior limits would have denied, plus any simulated `flags`). Observe mode **never** suspends runs, **never** mutates enforced counters or `local_blocks`, **never** posts `POST /v1/anomalies`, and **never** feeds Phase 4 production baselines.
 - **Control exchange commit semantics**: On qualifying parent-run exchange denials in `POST /oauth/token` (`3c`), `Store.write()` commits the strike counter, internal exchange anomaly (`boundary_id="control"`), and any resulting parent run suspension / mandate escalation *before* returning HTTP `400` (`invalid_grant`, `invalid_scope`, or `unauthorized_client`). Control MUST NOT raise `ExchangeError` inside the `Store.write()` context manager in a way that triggers a SQLAlchemy rollback; instead, commit first and then return the OAuth `400` response. Mandate exchanges outside `active_hours_utc` create 0 runs/grants and add 0 strikes.
+- **Replayed exchanges add nothing**: the strike transaction also consumes the actor assertion's `jti`. A Ranger refusal is decided before the issuing transaction, so without this a captured request could be replayed to contain the parent run. A reused `jti` is rejected with 0 strikes.
 
 ---
 

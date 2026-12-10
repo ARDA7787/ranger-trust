@@ -5,8 +5,9 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 
-from warpy.core.bundle import DATA_SERVICE
+from warpy.core.bundle import DATA_SERVICE, PolicyBundle
 from warpy.ranger.compiler import GovernanceError, compile_bundle, diff_bundles, load_governance
 
 REFERENCE = Path(__file__).parents[2] / "src/warpy/reference/claims/governance.yaml"
@@ -205,3 +206,113 @@ def test_diff_changes(gov, bundle):
     assert "- tool claims/export_case" in lines
     assert "~ grant_defaults: ttl_seconds 3600 -> 600" in lines
     assert any(line.startswith("~ policy tools:deny-claims-payout-and-export: resources.tool") for line in lines)
+
+
+@pytest.fixture
+def behavior_gov(gov: dict) -> dict:
+    """The reviewed sparse behavior example from CONTRACTS.md §9.2."""
+    document = copy.deepcopy(gov)
+    document["behavior"] = {
+        "defaults": {
+            "calls_per_minute": 30,
+            "denials_per_minute": 5,
+            "calls_per_workflow": 500,
+            "distinct_resources_per_workflow": 25,
+            "reads_per_operation": 3,
+            "children_per_workflow": 20,
+            "escalate_mandate_after": 3,
+        },
+        "purposes": {"quality-sampling": {"distinct_resources_per_workflow": 3}},
+        "tools": {"claims/send_summary": {"tool_calls_per_hour": 5}},
+        "mandates": {"mdt-nightly-quality": {"calls_per_day": 100, "active_hours_utc": [2, 4]}},
+        "deviation": {"flag_ratio": 1.5, "deny_ratio": 3.0, "min_samples": 50},
+        "baselines": {},
+    }
+    return document
+
+
+def test_compile_governed_behavior(behavior_gov: dict, bundle: PolicyBundle) -> None:
+    reviewed = compile_bundle(behavior_gov, version="v2")
+    assert reviewed.behavior is not None
+    assert reviewed.behavior.purposes["quality-sampling"].model_dump(exclude_none=True) == {
+        "distinct_resources_per_workflow": 3,
+    }
+    assert reviewed.behavior.tools["claims/send_summary"].tool_calls_per_hour == 5
+    assert reviewed.behavior.mandates["mdt-nightly-quality"].active_hours_utc == (2, 4)
+    assert reviewed.content_digest() != bundle.content_digest()
+    assert "behavior" not in bundle.model_dump()
+    assert reviewed.policies == bundle.policies
+    assert PolicyBundle.model_validate_json(reviewed.model_dump_json()) == reviewed
+
+    original_digest = reviewed.content_digest()
+    behavior_gov["behavior"]["defaults"]["calls_per_minute"] = 15
+    assert compile_bundle(behavior_gov, version="v2").content_digest() != original_digest
+
+
+def test_behavior_configuration_diff_shows_removed_overrides(behavior_gov: dict, bundle: PolicyBundle) -> None:
+    policy = behavior_gov["behavior"]
+    policy["baselines"]["claim-review@3"] = {
+        "sample_count": 50,
+        "window_start": 1.0,
+        "window_end": 2.0,
+        "p99": {"calls_per_minute": 4.0},
+    }
+    old = compile_bundle(behavior_gov, version="v2")
+    assert "+ behavior configuration" in diff_bundles(bundle, old)
+    assert "- behavior configuration (restores built-in defaults)" in diff_bundles(old, bundle)
+
+    del policy["purposes"]["quality-sampling"]["distinct_resources_per_workflow"]
+    del policy["tools"]["claims/send_summary"]
+    policy["defaults"]["denials_per_minute"] = 4
+    policy["defaults"]["escalate_mandate_after"] = 2
+    policy["mandates"]["mdt-nightly-quality"]["active_hours_utc"] = [22, 2]
+    policy["deviation"]["deny_floors"] = {"calls_per_minute": 5}
+    policy["baselines"]["claim-review@3"]["p99"]["calls_per_minute"] = 5.0
+    lines = diff_bundles(old, compile_bundle(behavior_gov, version="v3"))
+    assert "~ behavior.purposes.quality-sampling.distinct_resources_per_workflow removed (was 3)" in lines
+    assert "~ behavior.tools.claims/send_summary removed (was {'tool_calls_per_hour': 5})" in lines
+    assert "~ behavior.defaults.denials_per_minute 5 -> 4" in lines
+    assert "~ behavior.defaults.escalate_mandate_after 3 -> 2" in lines
+    assert "~ behavior.mandates.mdt-nightly-quality.active_hours_utc [2, 4] -> [22, 2]" in lines
+    assert "~ behavior.deviation.deny_floors.calls_per_minute added 5" in lines
+    assert "~ behavior.baselines.claim-review@3.p99.calls_per_minute 4.0 -> 5.0" in lines
+
+
+def test_invalid_behavior_references_report_their_paths(behavior_gov: dict) -> None:
+    behavior = behavior_gov["behavior"]
+    baseline = {"sample_count": 50, "window_start": 1, "window_end": 2, "p99": {}}
+    behavior["purposes"]["missing"] = {}
+    behavior["tools"]["claims/*"] = {}
+    behavior["mandates"]["mdt-missing"] = {}
+    behavior["baselines"] = {"missing@2": baseline, "claim-review@0": baseline, "claim-review": baseline}
+
+    with pytest.raises(GovernanceError) as error:
+        compile_bundle(behavior_gov)
+    assert error.value.problems == [
+        "behavior.purposes.missing: unknown purpose 'missing'",
+        "behavior.tools.claims/*: unknown tool 'claims/*'",
+        "behavior.mandates.mdt-missing: unknown mandate 'mdt-missing'",
+        "behavior.baselines.claim-review: baseline key must be '<purpose>@<positive version>'",
+        "behavior.baselines.claim-review@0: baseline key must be '<purpose>@<positive version>'",
+        "behavior.baselines.missing@2: unknown purpose 'missing'",
+    ]
+
+
+def test_invalid_behavior_schema_reports_dotted_paths(tmp_path: Path, behavior_gov: dict) -> None:
+    behavior = behavior_gov["behavior"]
+    behavior["defaults"]["calls_per_minute"] = True
+    behavior["tools"]["claims/send_summary"]["unknown"] = 2
+    behavior["mandates"]["mdt-nightly-quality"]["active_hours_utc"] = [2, 2]
+    behavior["deviation"]["deny_ratio"] = 1.0
+    path = tmp_path / "governance.yaml"
+    path.write_text(yaml.safe_dump(behavior_gov))
+
+    with pytest.raises(GovernanceError) as error:
+        load_governance(path)
+    assert [problem.partition(":")[0] for problem in error.value.problems] == [
+        "behavior.defaults.calls_per_minute",
+        "behavior.tools.claims/send_summary.unknown",
+        "behavior.mandates.mdt-nightly-quality.active_hours_utc",
+        "behavior.deviation.deny_ratio",
+    ]
+    assert "start and end hours must differ" in str(error.value)

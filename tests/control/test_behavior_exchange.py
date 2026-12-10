@@ -1,9 +1,11 @@
 """Exercise schedules, cumulative child caps, and denial attribution through OAuth."""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from threading import Barrier
 
+import httpx
 import pytest
 from httpx import Response
 from sqlalchemy import select
@@ -15,6 +17,7 @@ from warpy.control import db
 from warpy.core.bundle import AccessRequest, AccessResult, PolicyBundle, PolicyOrigin
 from warpy.core.scope import Scope
 from warpy.core.tokens import TOKEN_TYPE_GRANT
+from warpy.ranger.pdp import RangerPdpClient
 
 MANDATE_ID = "mdt-nightly-quality"
 
@@ -169,6 +172,38 @@ def test_unverified_pdp_denials_add_zero_strikes(
     assert_oauth_error(control.delegate(parent["access_token"]), "unauthorized_client")
     assert control.get("/v1/anomalies", tenant="acme") == []
     assert control.get("/v1/runs", tenant="acme")[0]["status"] == "active"
+
+
+def test_exchange_distinguishes_ranger_refusal_from_a_transport_timeout(
+    control: Harness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    activate_behavior(control, defaults={"denials_per_minute": 1})
+    parent = control.task_grant()
+    timed_out = True
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        if timed_out:
+            raise httpx.ReadTimeout("Ranger did not respond", request=request)
+        payload = json.loads(request.content)
+        assert payload["access"]["action"] == "delegate"
+        return httpx.Response(200, json={
+            "requestId": payload["requestId"], "decision": "DENY",
+            "permissions": {"delegate": {"access": {
+                "decision": "DENY", "policy": {"id": 11, "version": 1},
+            }}},
+        })
+
+    with httpx.Client(transport=httpx.MockTransport(reply)) as http:
+        monkeypatch.setattr(control.app.state, "ranger_client", RangerPdpClient("http://127.0.0.1", client=http))
+        assert_oauth_error(control.delegate(parent["access_token"]), "unauthorized_client")
+        assert control.get("/v1/anomalies", tenant="acme") == []
+        assert control.get("/v1/runs", tenant="acme")[0]["status"] == "active"
+
+        timed_out = False
+        assert_oauth_error(control.delegate(parent["access_token"]), "unauthorized_client")
+        recorded, = control.get("/v1/anomalies", tenant="acme")
+        assert recorded["run_id"] == parent["run_id"]
+        assert recorded["action_taken"] == "run_suspended"
 
 
 def test_control_anomaly_escalates_mandate_using_the_same_run_counter(control: Harness) -> None:

@@ -517,7 +517,8 @@ Tests assert on these strings; never rename them.
    - Collect all non-`None` `active_hours_utc` tuples from applicable selectors (`purpose`, `mandate`).
    - If none are configured, no UTC schedule restriction applies (`active_hours_windows = []`).
    - If one or more are configured, `now` (in UTC) must fall inside the **intersection** of every applicable `[start, end)` UTC window. If multiple windows have an empty intersection, all timestamps are denied outside active hours.
-5. **Learned denial tightening**:
+5. **Limit source**: The resolved source is `builtin` for a shared value equal to its built-in default and `defaults` for a changed shared value. Selector sources are `purpose:<name>`, `mandate:<id>`, and `tool:<server/tool>`. A purpose replaces the shared source for each explicit cap. If a specific cap ties the current cap, keep the current source. Apply the mandate selector before the tool selector. An intersected schedule joins the applicable selector sources with ` & `, in purpose then mandate order.
+6. **Learned denial tightening**:
    - When learned denial is enabled for an eligible feature (`deny_floors[feature] > 0`, `p99 > 0`, `sample_count >= min_samples`, and matching `declared_cap is not None`), the effective learned deny threshold is:
      `min(declared_cap, max(reviewed_floor, deny_ratio * p99))`
      (evaluated against `observed > threshold` in Phase 4, [§9.8](#98-learned-baselines-learner-cli-and-runtime-deviations-phase-4)). A learned threshold can only tighten an existing declared cap; it never relaxes a declared cap.

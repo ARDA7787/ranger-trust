@@ -2,6 +2,235 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/ARDA7787/ranger-trust/docs/formats/policy-bundle.schema.json",
   "$defs": {
+    "BaselineEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "feature_version": {
+          "default": "v1",
+          "minLength": 1,
+          "title": "Feature Version",
+          "type": "string"
+        },
+        "sample_count": {
+          "exclusiveMinimum": 0,
+          "title": "Sample Count",
+          "type": "integer"
+        },
+        "window_start": {
+          "title": "Window Start",
+          "type": "number"
+        },
+        "window_end": {
+          "title": "Window End",
+          "type": "number"
+        },
+        "p99": {
+          "$ref": "#/$defs/BaselineP99"
+        },
+        "seen_tools": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Seen Tools",
+          "type": "array"
+        },
+        "tool_samples": {
+          "additionalProperties": {
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "default": {},
+          "title": "Tool Samples",
+          "type": "object"
+        }
+      },
+      "required": [
+        "sample_count",
+        "window_start",
+        "window_end",
+        "p99"
+      ],
+      "title": "BaselineEntry",
+      "type": "object"
+    },
+    "BaselineP99": {
+      "additionalProperties": false,
+      "properties": {
+        "calls_per_minute": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Calls Per Minute"
+        },
+        "calls_per_workflow": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Calls Per Workflow"
+        },
+        "distinct_resources_per_workflow": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Distinct Resources Per Workflow"
+        },
+        "denials_per_minute": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Denials Per Minute"
+        },
+        "tool_calls_per_hour": {
+          "additionalProperties": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "default": {},
+          "title": "Tool Calls Per Hour",
+          "type": "object"
+        }
+      },
+      "title": "BaselineP99",
+      "type": "object"
+    },
+    "BehaviorConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "defaults": {
+          "$ref": "#/$defs/BehaviorDefaults",
+          "default": {
+            "calls_per_minute": 30,
+            "denials_per_minute": 5,
+            "calls_per_workflow": 500,
+            "distinct_resources_per_workflow": 25,
+            "reads_per_operation": 3,
+            "children_per_workflow": 20,
+            "escalate_mandate_after": 3
+          }
+        },
+        "purposes": {
+          "additionalProperties": {
+            "$ref": "#/$defs/PurposeBehavior"
+          },
+          "default": {},
+          "title": "Purposes",
+          "type": "object"
+        },
+        "tools": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ToolBehavior"
+          },
+          "default": {},
+          "title": "Tools",
+          "type": "object"
+        },
+        "mandates": {
+          "additionalProperties": {
+            "$ref": "#/$defs/MandateBehavior"
+          },
+          "default": {},
+          "title": "Mandates",
+          "type": "object"
+        },
+        "deviation": {
+          "$ref": "#/$defs/DeviationConfig",
+          "default": {
+            "flag_ratio": 1.5,
+            "deny_ratio": 3.0,
+            "min_samples": 50,
+            "deny_floors": {}
+          }
+        },
+        "baselines": {
+          "additionalProperties": {
+            "$ref": "#/$defs/BaselineEntry"
+          },
+          "default": {},
+          "title": "Baselines",
+          "type": "object"
+        }
+      },
+      "title": "BehaviorConfig",
+      "type": "object"
+    },
+    "BehaviorDefaults": {
+      "additionalProperties": false,
+      "properties": {
+        "calls_per_minute": {
+          "default": 30,
+          "exclusiveMinimum": 0,
+          "title": "Calls Per Minute",
+          "type": "integer"
+        },
+        "denials_per_minute": {
+          "default": 5,
+          "exclusiveMinimum": 0,
+          "title": "Denials Per Minute",
+          "type": "integer"
+        },
+        "calls_per_workflow": {
+          "default": 500,
+          "exclusiveMinimum": 0,
+          "title": "Calls Per Workflow",
+          "type": "integer"
+        },
+        "distinct_resources_per_workflow": {
+          "default": 25,
+          "exclusiveMinimum": 0,
+          "title": "Distinct Resources Per Workflow",
+          "type": "integer"
+        },
+        "reads_per_operation": {
+          "default": 3,
+          "exclusiveMinimum": 0,
+          "title": "Reads Per Operation",
+          "type": "integer"
+        },
+        "children_per_workflow": {
+          "default": 20,
+          "exclusiveMinimum": 0,
+          "title": "Children Per Workflow",
+          "type": "integer"
+        },
+        "escalate_mandate_after": {
+          "default": 3,
+          "exclusiveMinimum": 0,
+          "title": "Escalate Mandate After",
+          "type": "integer"
+        }
+      },
+      "title": "BehaviorDefaults",
+      "type": "object"
+    },
     "Dataset": {
       "additionalProperties": false,
       "properties": {
@@ -39,6 +268,48 @@
       "title": "Dataset",
       "type": "object"
     },
+    "DeviationConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "flag_ratio": {
+          "default": 1.5,
+          "minimum": 1,
+          "title": "Flag Ratio",
+          "type": "number"
+        },
+        "deny_ratio": {
+          "default": 3.0,
+          "title": "Deny Ratio",
+          "type": "number"
+        },
+        "min_samples": {
+          "default": 50,
+          "exclusiveMinimum": 0,
+          "title": "Min Samples",
+          "type": "integer"
+        },
+        "deny_floors": {
+          "additionalProperties": {
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "default": {},
+          "propertyNames": {
+            "enum": [
+              "calls_per_minute",
+              "calls_per_workflow",
+              "distinct_resources_per_workflow",
+              "denials_per_minute",
+              "tool_calls_per_hour"
+            ]
+          },
+          "title": "Deny Floors",
+          "type": "object"
+        }
+      },
+      "title": "DeviationConfig",
+      "type": "object"
+    },
     "GrantDefaults": {
       "additionalProperties": false,
       "description": "Lifetimes and delegation caps applied when warpy-control issues grants.",
@@ -70,6 +341,144 @@
         }
       },
       "title": "GrantDefaults",
+      "type": "object"
+    },
+    "MandateBehavior": {
+      "additionalProperties": false,
+      "description": "The same settings as a purpose, intersected with the resolved purpose policy.",
+      "properties": {
+        "calls_per_minute": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Calls Per Minute"
+        },
+        "denials_per_minute": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Denials Per Minute"
+        },
+        "calls_per_workflow": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Calls Per Workflow"
+        },
+        "distinct_resources_per_workflow": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Distinct Resources Per Workflow"
+        },
+        "reads_per_operation": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reads Per Operation"
+        },
+        "children_per_workflow": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Children Per Workflow"
+        },
+        "escalate_mandate_after": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Escalate Mandate After"
+        },
+        "calls_per_day": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Calls Per Day"
+        },
+        "active_hours_utc": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "maximum": 23,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "maximum": 23,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Active Hours Utc"
+        }
+      },
+      "title": "MandateBehavior",
       "type": "object"
     },
     "MandateDef": {
@@ -207,6 +616,143 @@
         "access"
       ],
       "title": "Policy",
+      "type": "object"
+    },
+    "PurposeBehavior": {
+      "additionalProperties": false,
+      "properties": {
+        "calls_per_minute": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Calls Per Minute"
+        },
+        "denials_per_minute": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Denials Per Minute"
+        },
+        "calls_per_workflow": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Calls Per Workflow"
+        },
+        "distinct_resources_per_workflow": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Distinct Resources Per Workflow"
+        },
+        "reads_per_operation": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reads Per Operation"
+        },
+        "children_per_workflow": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Children Per Workflow"
+        },
+        "escalate_mandate_after": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Escalate Mandate After"
+        },
+        "calls_per_day": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Calls Per Day"
+        },
+        "active_hours_utc": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "maximum": 23,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "maximum": 23,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Active Hours Utc"
+        }
+      },
+      "title": "PurposeBehavior",
       "type": "object"
     },
     "PurposeDef": {
@@ -394,6 +940,39 @@
       "title": "ToolArg",
       "type": "object"
     },
+    "ToolBehavior": {
+      "additionalProperties": false,
+      "properties": {
+        "tool_calls_per_hour": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool Calls Per Hour"
+        },
+        "reads_per_operation": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reads Per Operation"
+        }
+      },
+      "title": "ToolBehavior",
+      "type": "object"
+    },
     "ToolManifest": {
       "additionalProperties": false,
       "description": "Connector manifest for one tool (the gateway and data service both read it).",
@@ -556,6 +1135,17 @@
       "default": {},
       "title": "Ranger Policy Versions",
       "type": "object"
+    },
+    "behavior": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BehaviorConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "required": [

@@ -132,6 +132,23 @@ def test_declared_limits_evaluate_candidate_and_keep_precedence() -> None:
     assert evaluate_candidate(candidate, usage, closed, bundle=bundle).rule == "local_containment"
 
 
+def test_schedule_applies_at_use_and_only_at_mandate_root_exchange() -> None:
+    bundle = PolicyBundle(tenant="acme", version="v1", behavior=BehaviorConfig.model_validate({
+        "purposes": {"review": {"active_hours_utc": [2, 4]}},
+    }))
+    closed = datetime(2026, 12, 7, 4, tzinfo=UTC).timestamp()
+    candidate = BehaviorCandidate(boundary="control", tenant="acme", purpose="review", purpose_version=3)
+    usage = UsageSnapshot()
+    assert evaluate_candidate(candidate, usage, closed, bundle=bundle).allowed
+    candidate.mandate_id = "nightly"
+    assert evaluate_candidate(candidate, usage, closed, bundle=bundle).rule == "active_hours_utc"
+    candidate.is_child_exchange = True
+    assert evaluate_candidate(candidate, usage, closed, bundle=bundle).allowed
+    for boundary in ("gateway", "data"):
+        protected_use = BehaviorCandidate(boundary=boundary, tenant="acme", purpose="review", purpose_version=3)
+        assert evaluate_candidate(protected_use, usage, closed, bundle=bundle).rule == "active_hours_utc"
+
+
 def test_data_and_child_issuance_consume_only_their_own_budgets() -> None:
     candidate = BehaviorCandidate(boundary="data", tenant="acme", purpose="review", purpose_version=3)
     usage = UsageSnapshot(calls_in_minute=30, reads_in_operation=2, children_in_workflow=20)

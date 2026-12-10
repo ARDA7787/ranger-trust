@@ -195,7 +195,8 @@ def evaluate_candidate(
             allowed=False, reason="behavior_limit", rule="local_containment", detail="run is locally contained",
         )
     child_exchange = candidate.boundary == "control" and candidate.is_child_exchange
-    if not child_exchange and not is_within_active_hours(limits.active_hours_windows, now):
+    scheduled = candidate.boundary != "control" or (candidate.mandate_id is not None and not child_exchange)
+    if scheduled and not is_within_active_hours(limits.active_hours_windows, now):
         return BehaviorEvaluation(
             allowed=False, reason="behavior_limit", rule="active_hours_utc",
             limit_source=limits.sources.get("active_hours_utc"), detail="outside configured UTC active hours",

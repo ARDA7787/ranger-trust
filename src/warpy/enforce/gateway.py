@@ -150,10 +150,14 @@ class Gateway:
         if not decision.enforced and decision.reason not in {"invalid_token", "evidence_unavailable"}:
             return _result(request_id, {
                 "verdict": decision.verdict, "reason": decision.reason, "detail": decision.detail,
+                **decision.error_fields,
                 "_meta": {"warpy/operation_id": decision.operation_id, "warpy/observe": True},
             })
         if not decision.dispatch:
-            data = {"operation_id": decision.operation_id, "reason": decision.reason, "detail": decision.detail}
+            data = {
+                "operation_id": decision.operation_id, "reason": decision.reason,
+                "detail": decision.detail, **decision.error_fields,
+            }
             if decision.reason == "approval_required":
                 data["op_hash"] = decision.op_hash
             return _error(request_id, DENIED_CODE, f"warpy denied: {decision.reason}", data)
@@ -175,12 +179,13 @@ class Gateway:
             )
             self._outcome(decision, "dispatched", {"upstream": decision.server})
             # Durable writing and signing may outlast the lease checked above.
-            with self.replica.locked():
-                self.decider.check_before_dispatch(decision)
+            def register_dispatch() -> None:
                 with self._in_flight_lock:
                     self._in_flight[op] = (decision.tenant, set(decision.grant_chain))
+
+            self.decider.check_before_dispatch(decision, register_dispatch)
         except Denied as denied:
-            detail = {"operation_id": op, "reason": denied.reason, "detail": denied.detail}
+            detail = {"operation_id": op, "reason": denied.reason, "detail": denied.detail, **denied.error_fields}
             if denied.op_hash is not None:
                 detail["op_hash"] = denied.op_hash
             self._safe_outcome(decision, "failed", detail)
@@ -313,7 +318,11 @@ def create_gateway_app(
         if owns_replica:
             replica.start()
         if owns_log:
-            evidence.start_exporter(settings.control_url, lambda: boundary_assertion(settings.boundary_id, settings.key_pem))
+            def assertion() -> str:
+                return boundary_assertion(settings.boundary_id, settings.key_pem)
+
+            evidence.start_exporter(settings.control_url, assertion)
+            evidence.start_anomaly_reporter(settings.control_url, assertion, client=control_client)
         try:
             yield
         finally:
@@ -340,7 +349,7 @@ def create_gateway_app(
     def healthz() -> dict:
         checkpoint = replica.checkpoint()
         return {"ok": True, "seq": checkpoint.seq, "lease_until": checkpoint.lease_until, "fresh": checkpoint.fresh,
-                "policy_versions": replica.policy_versions(), "mode": settings.mode}
+                "policy_versions": replica.policy_versions(), "mode": settings.mode, "guard_ready": evidence.guard_ready}
 
     return app
 

@@ -13,6 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from warpy.core.behavior_config import BehaviorConfig
 from warpy.core.bundle import GrantDefaults, MaskType
 from warpy.core.scope import Scope, matches
 
@@ -115,6 +116,7 @@ class Governance(_Strict):
     data_access: list[DataRule] = []
     delegation: list[DelegationRule] = []
     mandates: dict[str, GovMandate] = {}
+    behavior: BehaviorConfig | None = None
 
     def tool_names(self) -> list[str]:
         """Every tool as "server/tool", in YAML order."""
@@ -127,6 +129,7 @@ class Governance(_Strict):
         problems += self._purpose_problems()
         problems += self._rule_problems()
         problems += self._mandate_problems()
+        problems += self._behavior_problems()
         return problems
 
     # --- the individual checks -------------------------------------------------
@@ -232,6 +235,28 @@ class Governance(_Strict):
                     problems.append(
                         f"{where}.scope.recipients: {recipient!r} is not a destination of purpose {mandate.purpose!r}"
                     )
+        return problems
+
+    def _behavior_problems(self) -> list[str]:
+        if self.behavior is None:
+            return []
+        problems = []
+        references = (
+            ("purposes", "purpose", self.behavior.purposes, self.purposes),
+            ("tools", "tool", self.behavior.tools, set(self.tool_names())),
+            ("mandates", "mandate", self.behavior.mandates, self.mandates),
+        )
+        for section, kind, overrides, catalog in references:
+            for key in sorted(overrides):
+                if key not in catalog:
+                    problems.append(f"behavior.{section}.{key}: unknown {kind} {key!r}")
+        for key in sorted(self.behavior.baselines):
+            purpose, _, version = key.rpartition("@")
+            where = f"behavior.baselines.{key}"
+            if not purpose or not re.fullmatch(r"[1-9][0-9]*", version):
+                problems.append(f"{where}: baseline key must be '<purpose>@<positive version>'")
+            elif purpose not in self.purposes:
+                problems.append(f"{where}: unknown purpose {purpose!r}")
         return problems
 
 

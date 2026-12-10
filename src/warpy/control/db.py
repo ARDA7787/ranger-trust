@@ -12,7 +12,7 @@ ID alone.
 
 from pathlib import Path
 
-from sqlalchemy import JSON, Float, ForeignKey, Integer, String, create_engine, event
+from sqlalchemy import JSON, Float, ForeignKey, Index, Integer, String, create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -211,6 +211,46 @@ class PolicyBundleRow(Base):
 
 
 # --- Evidence -----------------------------------------------------------------
+
+
+class AnomalyReportRow(Base):
+    """Store the original report plus its outcome so retries return the same answer."""
+
+    __tablename__ = "anomaly_reports"
+    __table_args__ = (Index("ix_anomaly_reports_tenant_order", "tenant", "committed_at", "id"),)
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    tenant: Mapped[str] = mapped_column(ForeignKey("tenants.id"))
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"))
+    mandate_id: Mapped[str | None] = mapped_column(ForeignKey("mandates.id"))
+    action: Mapped[str] = mapped_column(String)
+    committed_at: Mapped[float] = mapped_column(Float)
+    payload: Mapped[dict] = mapped_column(JSON)
+    action_taken: Mapped[str] = mapped_column(String)
+    run_status: Mapped[str] = mapped_column(String)
+    mandate_status: Mapped[str | None] = mapped_column(String)
+    revocation_id: Mapped[str | None] = mapped_column(ForeignKey("revocations.id"))
+
+
+class MandateContainment(Base):
+    """One containment timestamp per run, regardless of the number of reporting boundaries."""
+
+    __tablename__ = "mandate_containments"
+    __table_args__ = (Index("ix_mandate_containments_window", "tenant", "mandate_id", "committed_at"),)
+    tenant: Mapped[str] = mapped_column(ForeignKey("tenants.id"), primary_key=True)
+    mandate_id: Mapped[str] = mapped_column(ForeignKey("mandates.id"), primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), primary_key=True)
+    committed_at: Mapped[float] = mapped_column(Float)
+
+
+class ExchangeStrike(Base):
+    """One qualifying failed child exchange attributed to the parent run."""
+
+    __tablename__ = "exchange_strikes"
+    __table_args__ = (Index("ix_exchange_strikes_window", "tenant", "run_id", "event_at"),)
+    exchange_id: Mapped[str] = mapped_column(String, primary_key=True)
+    tenant: Mapped[str] = mapped_column(ForeignKey("tenants.id"))
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"))
+    event_at: Mapped[float] = mapped_column(Float)
 
 
 class EvidenceRecord(Base):

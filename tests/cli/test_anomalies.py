@@ -1,6 +1,16 @@
 """Check anomaly inspection against the Phase 0 response and query contract."""
 
 import json
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from typer.testing import CliRunner
+
+from tests.control.helpers import Harness
+from warpy.cli import client as cli_client
+from warpy.cli.main import app
 
 ANOMALY = {
     "anomaly_id": "anm_1",
@@ -52,3 +62,32 @@ def test_anomalies_reports_server_failure(fake, run_cli) -> None:
     result = run_cli("anomalies")
     assert result.exit_code == 1
     assert "temporarily unavailable" in result.stderr
+
+
+def test_anomalies_queries_the_real_control_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    control = Harness(tmp_path).seed()
+    try:
+        grant = control.task_grant()
+        report = {
+            "anomaly_id": "anm_cli", "decision_id": "rec_cli", "boundary_id": "gateway-1",
+            "detected_at": time.time(), "tenant": "acme", "run_id": grant["run_id"],
+            "grant_id": grant["grant_id"], "workflow_id": grant["grant_id"],
+            "policy_version": "v1", "rule": "calls_per_minute", "action": "flag",
+            "observed": 7, "threshold": 6,
+        }
+        posted = control.client.post("/v1/anomalies", json=report, headers=control.boundary_headers())
+        assert posted.status_code == 200, posted.text
+        assert posted.json()["action_taken"] == "flagged"
+
+        monkeypatch.setattr(cli_client, "new_http_client", lambda url: TestClient(control.app, base_url=url))
+        runner = CliRunner()
+        options = ["--control-url", "http://testserver", "--token", "dev-viewer", "--json"]
+        result = runner.invoke(app, [*options, "--tenant", "acme", "anomalies", "--run", grant["run_id"]])
+        assert result.exit_code == 0, result.output
+        record, = json.loads(result.stdout)
+        assert record["anomaly_id"] == "anm_cli" and record["action_taken"] == "flagged"
+        isolated = runner.invoke(app, [*options, "--tenant", "globex", "anomalies", "--run", grant["run_id"]])
+        assert isolated.exit_code == 0, isolated.output
+        assert json.loads(isolated.stdout) == []
+    finally:
+        control.app.state.store.close()

@@ -115,6 +115,8 @@ def test_pdp_enforces_purpose_for_shared_deployment() -> None:
         export = tool.model_copy(update={"resource": {**tool.resource, "tool": "export_case"}})
         results = pdp.authorize(bundle, [tool, deployment, mandate, missing_purpose, wrong_purpose, export])
         assert [result.allowed for result in results] == [True, True, True, False, False, False], results
+        assert [result.origin for result in results[:4]] == ["allowed", "allowed", "allowed", "missing_identity"]
+        assert results[-1].origin == "policy_denied"
     finally:
         pdp.close()
         admin.close()

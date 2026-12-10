@@ -26,12 +26,13 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from warpy.control import db, states
+from warpy.control import db, exchange_strikes, states
 from warpy.control.auth import AuthError, consume_jti, verify_actor
 from warpy.control.outbox import append_event
 from warpy.control.settings import ControlSettings
 from warpy.control.store import Store
 from warpy.core import events, ids
+from warpy.core.behavior import BehaviorCandidate, UsageSnapshot, evaluate_candidate, is_qualifying_denial
 from warpy.core.bundle import TOOLS_SERVICE, AccessRequest, PolicyBundle
 from warpy.core.claims import (
     CONTROL_AUDIENCE,
@@ -70,10 +71,11 @@ MANDATE_ISSUER = "warpy-mandates"
 class ExchangeError(Exception):
     """A token exchange was refused. ``error`` is the RFC 8693 / OAuth error code."""
 
-    def __init__(self, error: str, description: str) -> None:
+    def __init__(self, error: str, description: str, *, qualifying: bool = False) -> None:
         super().__init__(f"{error}: {description}")
         self.error = error
         self.description = description
+        self.qualifying = qualifying
 
 
 @dataclass
@@ -185,6 +187,18 @@ def issue_from_mandate(
     if MANDATE_ISSUER not in purpose.trusted_issuers:
         raise ExchangeError(INVALID_GRANT, f"purpose {purpose.name!r} does not trust {MANDATE_ISSUER!r}")
 
+    evaluation = evaluate_candidate(
+        BehaviorCandidate(
+            boundary="control", tenant=deployment.tenant, purpose=purpose.name,
+            purpose_version=purpose.version, mandate_id=mandate.id,
+        ),
+        UsageSnapshot(),
+        now,
+        bundle=bundle,
+    )
+    if not evaluation.allowed:
+        raise ExchangeError(INVALID_GRANT, evaluation.detail)
+
     grant_scope = _within(Scope.model_validate(mandate.scope), _parse_scope(scope))
     run = _bind_run(session, deployment, run_id, parent_run_id=None)
     return _create_grant(
@@ -218,20 +232,17 @@ def issue_delegated(
 ) -> IssuedGrant:
     """Authorize against Ranger, then persist only if the approved inputs are still current."""
     with store.read() as session:
-        _, _, _, bundle, request = _delegation_context(
+        _, parent, child_deployment, bundle, request = _delegation_context(
             session, store.settings, parent_token, actor_token, consume_actor=False
         )
+        cross_tenant = parent.tenant != child_deployment.tenant
 
-    if ranger_client is None:
-        raise ExchangeError(UNAUTHORIZED_CLIENT, "Ranger PDP is not configured for delegation")
-    try:
-        decisions = ranger_client.authorize(bundle, [request])
-    except httpx.HTTPError as exc:
-        raise ExchangeError(UNAUTHORIZED_CLIENT, "Ranger PDP is unavailable for delegation") from exc
-    if len(decisions) != 1 or not decisions[0].allowed:
-        reason = decisions[0].reason if len(decisions) == 1 else "invalid Ranger PDP response"
-        target = request.context["target_deployment"]
-        raise ExchangeError(UNAUTHORIZED_CLIENT, f"{request.user} may not delegate to {target}: {reason}")
+    if cross_tenant:
+        denial = ExchangeError(INVALID_GRANT, "cross-tenant delegation is not allowed", qualifying=True)
+    else:
+        denial = _authorize_delegation(ranger_client, bundle, request)
+    if denial is not None and not denial.qualifying:
+        raise denial
 
     with store.write() as session:
         claims, parent, child_deployment, current_bundle, current_request = _delegation_context(
@@ -239,7 +250,43 @@ def issue_delegated(
         )
         if current_bundle != bundle or current_request != request:
             raise ExchangeError(UNAUTHORIZED_CLIENT, "delegation policy changed during authorization")
-        return _create_child(session, store.settings, claims, parent, child_deployment, bundle, scope, run_id)
+        if (parent.tenant != child_deployment.tenant) != cross_tenant:
+            raise ExchangeError(INVALID_GRANT, "delegation tenant changed during authorization")
+
+        if denial is None:
+            try:
+                return _create_child(session, store.settings, claims, parent, child_deployment, current_bundle, scope, run_id)
+            except ExchangeError as exc:
+                if not exc.qualifying and exc.error != INVALID_SCOPE:
+                    raise
+                denial = exc
+        exchange_strikes.record_denial(session, parent, current_bundle, denial.error, time.time())
+
+    # Leave the write transaction before translating the refusal to OAuth.
+    # The consumed actor assertion, strike and any suspension must all survive.
+    raise denial
+
+
+def _authorize_delegation(
+    ranger_client: RangerPdpClient | None, bundle: PolicyBundle, request: AccessRequest
+) -> ExchangeError | None:
+    if ranger_client is None:
+        raise ExchangeError(UNAUTHORIZED_CLIENT, "Ranger PDP is not configured for delegation")
+    try:
+        decisions = ranger_client.authorize(bundle, [request])
+    except httpx.HTTPError as exc:
+        raise ExchangeError(UNAUTHORIZED_CLIENT, "Ranger PDP is unavailable for delegation") from exc
+    if len(decisions) != 1:
+        raise ExchangeError(UNAUTHORIZED_CLIENT, "invalid Ranger PDP response")
+    decision = decisions[0]
+    if decision.allowed:
+        return None
+    target = request.context["target_deployment"]
+    return ExchangeError(
+        UNAUTHORIZED_CLIENT,
+        f"{request.user} may not delegate to {target}: {decision.reason}",
+        qualifying=is_qualifying_denial("policy_denied", policy_origin=decision.origin),
+    )
 
 
 def _delegation_context(
@@ -262,11 +309,9 @@ def _delegation_context(
     parent = session.get(db.Grant, claims.grant_id)
     if parent is None:
         raise ExchangeError(INVALID_GRANT, f"unknown parent grant {claims.grant_id}")
-    if parent.tenant != child_deployment.tenant:
-        raise ExchangeError(INVALID_GRANT, "cross-tenant delegation is not allowed")
     if (claims.tenant, claims.act.sub, claims.act.run) != (parent.tenant, parent.deployment_id, parent.run_id):
         raise ExchangeError(INVALID_GRANT, "parent grant token does not match registered authority")
-    problems = states.chain_state(session, parent.id).chain_problems(parent.id)
+    problems = states.chain_state(session, parent.id).chain_problems(parent.id, now=time.time())
     if problems:
         raise ExchangeError(INVALID_GRANT, "parent grant is not usable: " + "; ".join(problems))
 
@@ -296,15 +341,38 @@ def _create_child(
     defaults = bundle.grant_defaults
     parent_scope = Scope.model_validate(parent.scope)
     if parent.depth + 1 > defaults.max_depth:
-        raise ExchangeError(INVALID_GRANT, f"delegation depth {parent.depth + 1} exceeds {defaults.max_depth}")
+        raise ExchangeError(
+            INVALID_GRANT, f"delegation depth {parent.depth + 1} exceeds {defaults.max_depth}", qualifying=True
+        )
     children = _count_active(session, parent.tenant, db.Grant.parent_id == parent.id, now)
     if children >= parent_scope.max_children:
-        raise ExchangeError(INVALID_GRANT, f"parent already has {children} active children (max {parent_scope.max_children})")
+        raise ExchangeError(
+            INVALID_GRANT, f"parent already has {children} active children (max {parent_scope.max_children})", qualifying=True
+        )
     descendants = _count_active(
         session, parent.tenant, (db.Grant.root_id == parent.root_id) & (db.Grant.id != parent.root_id), now
     )
     if descendants >= defaults.max_active_descendants:
-        raise ExchangeError(INVALID_GRANT, f"grant tree already has {descendants} active descendants")
+        raise ExchangeError(
+            INVALID_GRANT, f"grant tree already has {descendants} active descendants", qualifying=True
+        )
+
+    cumulative_children = session.scalar(
+        select(func.count()).select_from(db.Grant).where(
+            db.Grant.tenant == parent.tenant, db.Grant.root_id == parent.root_id, db.Grant.depth >= 1
+        )
+    )
+    evaluation = evaluate_candidate(
+        BehaviorCandidate(
+            boundary="control", tenant=parent.tenant, purpose=parent.purpose, purpose_version=parent.purpose_version,
+            mandate_id=parent.mandate_id, is_child_exchange=True,
+        ),
+        UsageSnapshot(children_in_workflow=cumulative_children or 0),
+        now,
+        bundle=bundle,
+    )
+    if not evaluation.allowed:
+        raise ExchangeError(INVALID_GRANT, evaluation.detail, qualifying=True)
 
     try:
         child_scope = narrow(parent_scope, _parse_scope(scope))

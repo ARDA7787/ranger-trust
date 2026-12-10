@@ -14,6 +14,7 @@ from pathlib import Path
 
 import yaml
 
+from warpy.core.behavior_config import BehaviorConfig
 from warpy.core.bundle import (
     DATA_SERVICE,
     TOOLS_SERVICE,
@@ -59,6 +60,7 @@ def compile_bundle(gov: dict | Governance, version: str | None = None) -> Policy
         datasets=_datasets(governance),
         policies=_policies(governance),
         mandates=_mandates(governance),
+        behavior=governance.behavior,
     )
     if version is None:
         stamp = datetime.now(UTC).strftime("%Y%m%d.%H%M%S")
@@ -241,6 +243,21 @@ def diff_bundles(old: PolicyBundle | None, new: PolicyBundle) -> list[str]:
         {p["id"]: p for p in new_dump["policies"]},
     )
     lines += _diff_section("mandate", old_dump.get("mandates", {}), new_dump["mandates"])
+    lines += _behavior_changes(old.behavior if old else None, new.behavior)
+    return lines
+
+
+def _behavior_changes(old: BehaviorConfig | None, new: BehaviorConfig | None) -> list[str]:
+    """Show which limits and escalation actions will change, even when a section is removed."""
+    lines = []
+    if old is None and new is not None:
+        lines.append("+ behavior configuration")
+    elif old is not None and new is None:
+        lines.append("- behavior configuration (restores built-in defaults)")
+    if old is not None or new is not None:
+        old_values = (old or BehaviorConfig()).model_dump(mode="json", exclude_none=True)
+        new_values = (new or BehaviorConfig()).model_dump(mode="json", exclude_none=True)
+        lines.extend(f"~ {change}" for change in _changes("behavior", old_values, new_values))
     return lines
 
 

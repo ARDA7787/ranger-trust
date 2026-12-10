@@ -116,7 +116,7 @@ class RangerResponses:
         assert request.service == "agent-tools" and request.access == "delegate"
         assert request.resource == {"tenant": bundle.tenant, "server": "*", "tool": "*"}
         allowed = (request.user, request.context["target_deployment"]) in self.decisions
-        return [AccessResult(allowed=allowed, reason="fixture result")]
+        return [AccessResult(allowed=allowed, reason="fixture result", origin="allowed" if allowed else "policy_denied")]
 
 
 class Harness:

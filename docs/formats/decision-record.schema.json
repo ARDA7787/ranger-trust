@@ -25,6 +25,286 @@
       ],
       "title": "AuthorityCheckpoint",
       "type": "object"
+    },
+    "BehaviorAnnotation": {
+      "properties": {
+        "rule": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rule"
+        },
+        "observed": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed"
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Limit"
+        },
+        "limit_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Limit Source"
+        },
+        "window_seconds": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Seconds"
+        },
+        "strike_added": {
+          "default": false,
+          "title": "Strike Added",
+          "type": "boolean"
+        },
+        "denial_count": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Denial Count"
+        },
+        "denial_limit": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Denial Limit"
+        },
+        "containment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContainmentInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "flags": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/BehaviorFlag"
+          },
+          "title": "Flags",
+          "type": "array"
+        },
+        "baseline_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Baseline Key"
+        },
+        "simulated_deny": {
+          "default": false,
+          "title": "Simulated Deny",
+          "type": "boolean"
+        }
+      },
+      "title": "BehaviorAnnotation",
+      "type": "object"
+    },
+    "BehaviorFlag": {
+      "properties": {
+        "feature": {
+          "title": "Feature",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "ratio_exceeded",
+            "unseen_tool"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "observed": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Observed"
+        },
+        "baseline": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Baseline"
+        },
+        "threshold": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Threshold"
+        },
+        "ratio": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ratio"
+        },
+        "tool": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool"
+        },
+        "baseline_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Baseline Version"
+        },
+        "detail": {
+          "default": "",
+          "title": "Detail",
+          "type": "string"
+        }
+      },
+      "required": [
+        "feature",
+        "kind",
+        "observed"
+      ],
+      "title": "BehaviorFlag",
+      "type": "object"
+    },
+    "ContainmentInfo": {
+      "properties": {
+        "anomaly_id": {
+          "title": "Anomaly Id",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "action": {
+          "const": "local_contain",
+          "default": "local_contain",
+          "title": "Action",
+          "type": "string"
+        },
+        "triggered_rule": {
+          "title": "Triggered Rule",
+          "type": "string"
+        },
+        "denial_count": {
+          "title": "Denial Count",
+          "type": "integer"
+        },
+        "denial_limit": {
+          "title": "Denial Limit",
+          "type": "integer"
+        },
+        "contained_at": {
+          "title": "Contained At",
+          "type": "number"
+        }
+      },
+      "required": [
+        "anomaly_id",
+        "run_id",
+        "triggered_rule",
+        "denial_count",
+        "denial_limit",
+        "contained_at"
+      ],
+      "title": "ContainmentInfo",
+      "type": "object"
     }
   },
   "properties": {
@@ -285,6 +565,39 @@
       "default": 0.0,
       "title": "Latency Ms",
       "type": "number"
+    },
+    "policy_origin": {
+      "anyOf": [
+        {
+          "enum": [
+            "allowed",
+            "policy_denied",
+            "deployment_denied",
+            "pdp_timeout",
+            "pdp_unreachable",
+            "pdp_invalid_reply",
+            "pdp_stale_revision",
+            "missing_identity"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Policy Origin"
+    },
+    "behavior": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BehaviorAnnotation"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "prev_hash": {
       "default": "sha256:0000000000000000000000000000000000000000000000000000000000000000",

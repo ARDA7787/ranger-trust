@@ -116,7 +116,7 @@ class RangerResponses:
         assert request.service == "agent-tools" and request.access == "delegate"
         assert request.resource == {"tenant": bundle.tenant, "server": "*", "tool": "*"}
         allowed = (request.user, request.context["target_deployment"]) in self.decisions
-        return [AccessResult(allowed=allowed, reason="fixture result")]
+        return [AccessResult(allowed=allowed, reason="fixture result", origin="allowed" if allowed else "policy_denied")]
 
 
 class Harness:
@@ -278,6 +278,20 @@ class Harness:
         response = self.exchange(self.task_assertion(**task), TOKEN_TYPE_TASK_ASSERTION, deployment, scope=scope)
         assert response.status_code == 200, response.text
         return response.json()
+
+    def globex_grant(self) -> dict:
+        bundle = acme_bundle(quality=False)
+        bundle.update(tenant="globex", policies=[])
+        self.activate(bundle)
+        self.post(
+            "/v1/issuers",
+            {
+                "id": "claims-system",
+                "tenant": "globex",
+                "jwks": make_jwks(public_jwk(self.key("claims-system"), "claims-1")),
+            },
+        )
+        return self.task_grant(deployment="dep-globex-bot", sub="gina", tenant="globex")
 
     def mandate_grant(self, mandate_id: str = "mdt-nightly-quality", deployment: str = "dep-nightly-report"):
         return self.exchange(mandate_id, TOKEN_TYPE_MANDATE, deployment)

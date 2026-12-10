@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ARDA7787/ranger-trust/docs/formats/anomaly-record.schema.json",
+  "additionalProperties": false,
+  "properties": {
+    "anomaly_id": {
+      "title": "Anomaly Id",
+      "type": "string"
+    },
+    "decision_id": {
+      "title": "Decision Id",
+      "type": "string"
+    },
+    "boundary_id": {
+      "title": "Boundary Id",
+      "type": "string"
+    },
+    "detected_at": {
+      "title": "Detected At",
+      "type": "number"
+    },
+    "tenant": {
+      "title": "Tenant",
+      "type": "string"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "grant_id": {
+      "title": "Grant Id",
+      "type": "string"
+    },
+    "workflow_id": {
+      "title": "Workflow Id",
+      "type": "string"
+    },
+    "policy_version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Policy Version"
+    },
+    "rule": {
+      "title": "Rule",
+      "type": "string"
+    },
+    "action": {
+      "enum": [
+        "flag",
+        "contain"
+      ],
+      "title": "Action",
+      "type": "string"
+    },
+    "observed": {
+      "title": "Observed",
+      "type": "number"
+    },
+    "threshold": {
+      "title": "Threshold",
+      "type": "number"
+    },
+    "detail": {
+      "default": "",
+      "maxLength": 512,
+      "title": "Detail",
+      "type": "string"
+    },
+    "committed_at": {
+      "title": "Committed At",
+      "type": "number"
+    },
+    "mandate_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Mandate Id"
+    },
+    "action_taken": {
+      "enum": [
+        "flagged",
+        "run_suspended",
+        "mandate_suspended",
+        "none"
+      ],
+      "title": "Action Taken",
+      "type": "string"
+    },
+    "revocation_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Revocation Id"
+    }
+  },
+  "required": [
+    "anomaly_id",
+    "decision_id",
+    "boundary_id",
+    "detected_at",
+    "tenant",
+    "run_id",
+    "grant_id",
+    "workflow_id",
+    "rule",
+    "action",
+    "observed",
+    "threshold",
+    "committed_at",
+    "action_taken"
+  ],
+  "title": "AnomalyRecord",
+  "type": "object"
+}

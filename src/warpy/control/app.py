@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from fastapi import Depends, FastAPI
 
 from warpy.control import grants, outbox
-from warpy.control import routes_bundles, routes_discovery, routes_evidence, routes_grants, routes_registry
+from warpy.control import routes_anomalies, routes_bundles, routes_discovery, routes_evidence, routes_grants, routes_registry
 from warpy.control import routes_scim, routes_stream, token_endpoint
 from warpy.control.settings import ControlSettings
 from warpy.control.store import Store, get_store
@@ -65,6 +65,7 @@ def create_app(settings: ControlSettings, *, ranger_client: RangerPdpClient | No
         routes_bundles,
         routes_stream,
         routes_evidence,
+        routes_anomalies,
         routes_discovery,
         routes_scim,
     ):

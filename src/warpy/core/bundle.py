@@ -18,8 +18,9 @@ and the runtime decisions aligned on bundle content and installed revisions.
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
+from warpy.core.behavior_config import BehaviorConfig
 from warpy.core.canonical import digest
 from warpy.core.scope import Scope
 
@@ -28,6 +29,12 @@ TOOLS_SERVICE = "agent-tools"  # resources: tenant > server > tool; access: invo
 DATA_SERVICE = "agent-data"  # resources: tenant > dataset; access: select
 
 MaskType = Literal["redact", "partial", "null"]
+
+
+PolicyOrigin = Literal[
+    "allowed", "policy_denied", "deployment_denied", "pdp_timeout", "pdp_unreachable",
+    "pdp_invalid_reply", "pdp_stale_revision", "missing_identity",
+]
 
 
 class _Model(BaseModel):
@@ -133,6 +140,7 @@ class PolicyBundle(_Model):
     policies: list[Policy] = []
     mandates: dict[str, MandateDef] = {}
     ranger_policy_versions: dict[str, int] = {}
+    behavior: BehaviorConfig | None = Field(default=None, exclude_if=lambda value: value is None)
 
     def content_digest(self) -> str:
         """Hash the policy content independently of the installed Ranger policy IDs."""
@@ -155,3 +163,4 @@ class AccessResult(_Model):
     policy_id: str | None = None
     policy_version: int | None = None
     reason: str
+    origin: PolicyOrigin | None = None

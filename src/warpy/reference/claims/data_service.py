@@ -20,7 +20,7 @@ from warpy.core import ids
 from warpy.core.evidence import Outcome
 from warpy.enforce.auth import JwksCache, boundary_assertion
 from warpy.enforce.data import ReadDecider, ReadRequest
-from warpy.enforce.decide import Denied
+from warpy.enforce.errors import Denied
 from warpy.enforce.evidence_log import EvidenceLog, EvidenceWriteError
 from warpy.enforce.replica import Replica
 from warpy.ranger.pdp import RangerPdpClient
@@ -78,7 +78,11 @@ def create_app(
         if owns_replica:
             replica.start()
         if owns_log:
-            evidence.start_exporter(settings.control_url, lambda: boundary_assertion(settings.boundary_id, settings.key_pem))
+            def assertion() -> str:
+                return boundary_assertion(settings.boundary_id, settings.key_pem)
+
+            evidence.start_exporter(settings.control_url, assertion)
+            evidence.start_anomaly_reporter(settings.control_url, assertion)
         try:
             yield
         finally:
@@ -109,16 +113,18 @@ def create_app(
         decision = decider.decide(credential, body)
         read_id = decision.read_operation_id
         if not decision.allowed:
-            return _denied(read_id, decision.reason, decision.detail)
+            return _denied(read_id, decision.reason, decision.detail, **decision.error_fields)
         op = decision.op
+
+        def check_before_query() -> None:
+            decider.check_before_read(decision)
+
         try:
-            with replica.locked() as state:
-                decider.check_before_read(decision)
-                bundle = state.bundles[op.tenant]
-            result = reader.read(body, decision, bundle, lambda: decider.check_before_read(decision))
+            bundle = decider.check_before_read(decision)
+            result = reader.read(body, decision, bundle, check_before_query)
         except Denied as denied:
             record_failure(read_id, op.tenant, denied.reason)
-            return _denied(read_id, denied.reason, denied.detail)
+            return _denied(read_id, denied.reason, denied.detail, **denied.error_fields)
         except TrinoReadError as exc:
             record_failure(read_id, op.tenant, "upstream_error")
             raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -173,5 +179,8 @@ def create_app(
     return app
 
 
-def _denied(read_id: str, reason: str, detail: str) -> JSONResponse:
-    return JSONResponse({"error": "denied", "reason": reason, "detail": detail, "read_operation_id": read_id}, status_code=403)
+def _denied(read_id: str, reason: str, detail: str, **fields: object) -> JSONResponse:
+    return JSONResponse(
+        {"error": "denied", "reason": reason, "detail": detail, "read_operation_id": read_id, **fields},
+        status_code=403,
+    )

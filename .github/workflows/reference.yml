@@ -2,9 +2,9 @@ name: Ranger reference
 
 on:
   push:
-    branches: [dev, 'agent/lead']
+    branches: [dev]
   pull_request:
-    branches: [dev, main]
+    branches: [master]
   workflow_dispatch:
 
 permissions:

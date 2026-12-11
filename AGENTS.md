@@ -23,17 +23,16 @@ Read before you write any code:
 
 ## 2. Branches and pushing
 
-- `main`: reviewed releases only. **Nobody pushes to `main`.** The repo owner merges into it after review.
-- `dev`: the integration branch. Only the lead agent merges into `dev`.
-- `agent/<area>`: your working branch, created from `dev` (e.g. `agent/control`). Work in your own git worktree.
-- Retire a finished area branch after its tip is merged into `dev`, required CI passes, and its worktree has no outstanding work.
+- `master`: the default branch for reviewed code. The repo owner merges releases from `dev` after review.
+- `dev`: the shared branch for development and experimental commits. The lead integrates and pushes tested changes.
+- Use local `agent/<area>` branches and isolated worktrees for parallel work. Retire each local branch after integration and verification.
 
 Workflow:
 
 1. Commit **small**: one logical change per commit (a new module, a new endpoint, its tests).
-2. **Push after every commit**: `git push -u origin agent/<area>`. People watch progress on GitHub.
-3. Never force-push, never rebase or rewrite pushed history, never push someone else's branch.
-4. To pick up other areas' work, the lead merges `dev` into your branch, or you run `git merge origin/dev` (merge, not rebase).
+2. Run the area tests and give the lead your local commit SHA. The lead pushes the combined changes to `dev`.
+3. Preserve published history.
+4. Use `git fetch origin` and `git merge origin/dev` to bring shared changes into your local branch.
 
 Commit message format: `<area>: <imperative summary>`, e.g. `control: add recursive grant revocation`.
 Credit only actual contributors.
@@ -102,5 +101,5 @@ The owner reads all of this code, so readability beats cleverness every time.
 1. Everything CONTRACTS.md assigns to your area exists and behaves as written.
 2. `uv run pytest tests/<area>` passes.
 3. Each module has a docstring, and the code reads simply.
-4. All work is committed in small commits and pushed to `agent/<area>`.
+4. All work is committed in small commits and handed to the lead for integration on `dev`.
 5. Your final report lists what is done, what is not, how to run it, and any requests for the lead.

@@ -30,12 +30,10 @@ For a three-worker pool, start control, enforce and Ranger first in Phase 2. Sta
 | CLI · `agent/cli` | `cli/main.py`, `policy_commands.py`, `evidence_commands.py`, `migration_commands.py` | `uv run --locked pytest tests/cli` |
 | reference/SDK · `agent/reference` | `stack.py`, `reference/claims/data_service.py`, `publish.py`, `sdk/client.py`, `sdk/langgraph.py` | `uv run --locked pytest tests/sdk tests/reference -m 'not docker and not acceptance'` |
 
-## GitHub instructions for every worker
+## Local work and GitHub review
 
-> Your assigned ticket is your scope. Read AGENTS.md and the phase contract before coding. Work only in the paths owned by your area. Include the regression tests with each logical change. Commit and push after each working slice. Open one PR for your area in this phase as soon as the first commit is pushed. Push subsequent commits and review fixes to that PR. Report cross-area needs with failing inputs, expected output and the owning area. Return the PR URL, head SHA, test command/result, and anything still pending.
-
-1. The lead inventories `git worktree list`, existing area branches, and open PRs into `dev`. Use one active writer per area. Resume your own branch if the phase is in progress. If another task owns it, queue the ticket. Keep the shared checkout and its staged files intact.
-2. For a new area branch, fetch `origin`, then run the following from the repository root with your own area and worktree path. The example is for control.
+1. The lead inventories local area branches and worktrees, then assigns one writer per area. Keep the shared checkout and its staged files intact.
+2. Create a local area branch from current `origin/dev` and use a separate worktree. For example:
 
    ```sh
    git fetch origin
@@ -44,10 +42,9 @@ For a three-worker pool, start control, enforce and Ranger first in Phase 2. Sta
    uv sync --locked
    ```
 
-3. Stage specific owned files. Use `git commit -m "control: persist authenticated anomaly reports"` with your actual area and summary. After **every** commit run `git push -u origin agent/control` with your branch. Open a draft immediately, for example `gh pr create --draft --base dev --head agent/control --title "control: persist and act on behavior anomalies" --body-file /path/to/pr-body.md`. Write the body file outside tracked source.
-4. The PR body names the phase and ticket, contract clauses, dependencies, observable behavior, tests run, and any unresolved issue. Include one allow/deny example for enforcement changes. Mark it ready once its tests pass. If the review bot runs only on ready PRs, request its review then. Review automated findings once and fix reproducible issues with regression tests. Reserve review replies for human reviewers and use code or contract evidence to explain disagreements. Escalate unresolved policy choices to the lead.
-5. Only the lead merges into `dev`. Merge the reviewed head with a merge commit after applicable CI passes and actionable feedback is resolved. Refresh lagging branches using `git fetch origin` and `git merge origin/dev`. Preserve every published commit. After merge, verify the tip is reachable from `dev`, required CI passed, and the worktree is clean before retiring the area branch. Start the next phase on a fresh area branch from updated `dev`. The owner merges the release into `main`.
-6. Use the real CI gates. Agent pushes run the unit/schema workflow. PRs targeting `dev` run unit/schema plus the reference demo and acceptance workflows. The lead checks the latest combined commit and integration CI. If GitHub, CI or the review bot is unavailable, record its status separately from local test results. The bot reviews code and the lead owns the merge decision.
+3. Commit owned files and regression tests in small slices. Send the lead the local head SHA, test results, and any cross-area dependencies.
+4. The lead combines and tests the area changes locally, then pushes the tested revision to `dev`. Check unit/schema, Ranger demo, and acceptance CI on that revision. Review automated findings once and fix reproducible issues with regression tests. Reserve replies for human reviewers.
+5. The release PR goes from `dev` to `master`. Include the phase, contract clauses, behavior examples, verification results, and open issues. The repo owner merges after review.
 
 ## Contract decisions for Phase 0
 
@@ -140,9 +137,9 @@ behavior:
 | 1E · enforce | Characterize evidence-store append, chain-head and reopen behavior on real SQLite files in `tests/enforce/`. Prepare fixtures for restarting the same boundary DB and two competing admissions. | Current suites green; fixtures can distinguish a stored decision, a dispatch and a failed durable write. |
 | 1C · control | Characterize existing suspension, ancestor-chain invalidation, mandate resume, and serialized grant creation. Reuse current tests when coverage exists. Prepare authenticated boundary/tenant and deterministic clock fixtures. | Test fixtures can issue a root/child pair and a control case for another tenant without a running Docker stack. |
 
-**Coordinating model and schema PRs.** The schema freshness test compares tracked JSON with the actual models. Open the lead PR against dev first. The Ranger agent generates schemas in a scratch worktree at the lead's pushed SHA, copies only the owned schema outputs to its area branch, and opens its schema PR **against `agent/lead`**. The lead reviews and merges that PR into its feature branch, reruns unit/schema and live PR checks, then merges the combined lead PR into dev. Refresh the schema patch if the core model changes. This exception keeps both owners' Git history and avoids a broken intermediate dev. Reuse it for a later phase that changes a tracked wire schema.
+**Coordinating models and schemas.** Ranger generates the schemas in a local worktree at the lead's candidate SHA. The lead integrates and tests the model and schema changes together before pushing to `dev`.
 
-**Exit.** Shared types, compatible serialization and generated schemas are in the same tested dev revision. Area tickets may develop against agreed fixtures while that PR is in review.
+**Exit.** Shared types, compatible serialization and generated schemas are in the same tested dev revision. Area tickets may develop against agreed fixtures while the combined revision is in review.
 
 ## Phase 2 · Implement declared limits and reporting in parallel
 
@@ -191,7 +188,7 @@ behavior:
 | 5K · CLI | Add a reproducible harness under `bench/` for the same workload with and without guard overhead. Record hardware, warm/cold counts, concurrency, sample size, p50/p95/p99, and upstream configuration. Report incremental guard p95 against the proposed <1 ms target and full added authorization p95 against Warpy’s ≤50 ms gate. Escalate any new dependency to lead. |
 | 5R · reference | Put independently asserted live cases under `tests/reference/` with the `acceptance` mark. Run against the services in `.github/workflows/reference.yml`. Assert expected allows as well as denies, and inspect actual dispatch counts/receipts. |
 | 5E · enforce | Run load, restart and partition probes. Capture worst time from durable suspension commit to rejection of new work at every managed boundary (≤30 s), clock uncertainty and local detection-to-control delay. Demonstrate the documented two-instance quota effect. |
-| 5L · lead | Reconcile PRs, review-bot threads, tests and benchmark artifacts with the contract. Verify the resulting dev SHA. Open the reviewed release PR from `dev` to `main` for the owner when gates pass. |
+| 5L · lead | Reconcile PRs, review-bot threads, tests and benchmark artifacts with the contract. Verify the resulting dev SHA. Open the reviewed release PR from `dev` to `master` for the owner when gates pass. |
 
 Run the locked offline suite from the repository root:
 

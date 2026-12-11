@@ -16,6 +16,7 @@ REVOCATION = "rvk"
 SIGHTING = "sgt"
 CHECKPOINT = "chk"
 APPROVAL = "apr"
+ANOMALY = "anm"
 TOKEN = "jti"
 
 

@@ -11,8 +11,10 @@ the same boundary, so a deleted or edited record breaks the chain.
 
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from warpy.core.behavior import BehaviorAnnotation
+from warpy.core.bundle import PolicyOrigin
 from warpy.core.canonical import digest
 
 GENESIS_HASH = "sha256:" + "0" * 64
@@ -61,6 +63,8 @@ class DecisionRecord(BaseModel):
     coverage: Coverage = "enforced"
     decided_at: float
     latency_ms: float = 0.0
+    policy_origin: PolicyOrigin | None = Field(default=None, exclude_if=lambda value: value is None)
+    behavior: BehaviorAnnotation | None = Field(default=None, exclude_if=lambda value: value is None)
     prev_hash: str = GENESIS_HASH
     hash: str = ""
 

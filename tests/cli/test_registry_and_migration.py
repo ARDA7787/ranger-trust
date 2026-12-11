@@ -142,3 +142,16 @@ def test_cutover_verify_needs_key_and_routes(fake, run_cli):
     fake.respond("GET", "/v1/routes", [GATEWAY])
     result = run_cli("cutover", "verify", "--key", "k")
     assert result.exit_code == 1 and "no enumerated route uses credential 'claims-shared-key'" in result.stderr
+
+
+def test_observe_report_names_only_simulated_behavior_limits(fake, run_cli) -> None:
+    simulated = observed("deny", "behavior_limit") | {
+        "behavior": {"rule": "calls_per_minute", "simulated_deny": True},
+    }
+    enforced = simulated | {"enforced": True, "behavior": {"rule": "calls_per_workflow", "simulated_deny": False}}
+    fake.respond("GET", "/v1/evidence/records", [*RECORDS, simulated, enforced])
+    result = run_cli("observe", "report")
+    assert result.exit_code == 0, result.output
+    assert "Simulated behavior denials by limit" in result.stdout
+    assert "calls_per_minute" in result.stdout and "calls_per_workflow" not in result.stdout
+    assert observe_summary([simulated, enforced])["behavior_denials_by_rule"] == [("calls_per_minute", 1)]

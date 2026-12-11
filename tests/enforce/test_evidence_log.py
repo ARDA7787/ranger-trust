@@ -106,3 +106,38 @@ def test_exporter_ships_records_and_outcomes_and_retries(tmp_path):
         assert wait_for(lambda: "rec_2" in control.records)
     finally:
         log.stop_exporter()
+
+
+def test_failed_append_with_two_competing_writers_preserves_chain_head(tmp_path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    path = tmp_path / "boundary.db"
+    log = EvidenceLog(path)
+    first = log.write(record(1))
+    start = Barrier(2)
+
+    def append(number: int) -> DecisionRecord | None:
+        start.wait(timeout=5)
+        try:
+            return log.write(record(number))
+        except EvidenceWriteError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        duplicate, successful = list(pool.map(append, (1, 2)))
+    assert duplicate is None
+    assert successful is not None and successful.prev_hash == first.hash
+    log.add_outcome(outcome(2))
+    log.close()
+
+    with sqlite3.connect(path) as database:
+        assert database.execute("SELECT COUNT(*) FROM records").fetchone() == (2,)
+    reopened = EvidenceLog(path)
+    try:
+        assert reopened.outcomes_for_operation("op_1") == []
+        assert [event.status for event in reopened.outcomes_for_operation("op_2")] == ["dispatched"]
+        assert reopened.write(record(3)).prev_hash == successful.hash
+        assert verify_chain(reopened.records()) == []
+    finally:
+        reopened.close()

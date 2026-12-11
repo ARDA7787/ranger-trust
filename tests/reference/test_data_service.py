@@ -233,6 +233,35 @@ def test_allowed_read_returns_native_response_and_query_receipt(world) -> None:
     assert trino.statements[-1][1] == {"principal": binding["principal"]}
 
 
+def test_read_budget_denies_fourth_read_without_a_trino_dispatch(world) -> None:
+    client, _, log, trino = world
+    token = credential("grt_c184", "claims/get_claim", "C-184", operation_id="op_read_budget")
+    read_ids = []
+    for _ in range(3):
+        response = read(client, token, "C-184")
+        assert response.status_code == 200, response.text
+        read_ids.append(response.json()["receipt"]["read_operation_id"])
+    assert len(set(read_ids)) == len(trino.selects) == 3
+
+    statement_count = len(trino.statements)
+    response = read(client, token, "C-184")
+    assert response.status_code == 403, response.text
+    body = response.json()
+    assert body["reason"] == "behavior_limit"
+    assert body["rule"] == "reads_per_operation"
+    assert "receipt" not in body
+    assert len(trino.selects) == 3
+    assert len(trino.statements) == statement_count
+
+    record, = log.records_for_operation(body["read_operation_id"])
+    assert record.parent_operation_id == "op_read_budget"
+    assert record.verdict == "deny" and record.reason == body["reason"]
+    assert record.behavior is not None
+    assert (record.behavior.rule, record.behavior.observed, record.behavior.limit) == ("reads_per_operation", 4, 3)
+    assert record.behavior.strike_added
+    assert log.outcomes_for_operation(record.operation_id) == []
+
+
 def test_unverified_ranger_revision_blocks_query_and_binding(world) -> None:
     client, _, _, trino = world
     trino.probe_revision = "unmasked Ranger probe"

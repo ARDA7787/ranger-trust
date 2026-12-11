@@ -36,11 +36,7 @@ Workflow:
 4. To pick up other areas' work, the lead merges `dev` into your branch, or you run `git merge origin/dev` (merge, not rebase).
 
 Commit message format: `<area>: <imperative summary>`, e.g. `control: add recursive grant revocation`.
-End every commit message with the trailer:
-
-```
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-```
+Credit only actual contributors.
 
 ## 3. Who owns what
 

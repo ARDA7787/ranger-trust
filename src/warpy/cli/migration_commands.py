@@ -36,6 +36,11 @@ def observe_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
     """
     observed = [r for r in records if r.get("enforced") is False]
     denials = [r for r in observed if r.get("verdict") == "deny"]
+    behavior_limits = Counter(
+        annotation["rule"]
+        for record in denials
+        if (annotation := record.get("behavior") or {}).get("simulated_deny") is True and annotation.get("rule")
+    )
     allowed_tool_calls = [r for r in observed if r.get("verdict") == "allow" and r.get("boundary") == "gateway"]
     tools_by_deployment: dict[str, set[str]] = defaultdict(set)
     tools_by_purpose: dict[str, set[str]] = defaultdict(set)
@@ -47,6 +52,7 @@ def observe_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
         "observed": len(observed),
         "would_deny": len(denials),
         "denials_by_reason": Counter(r.get("reason") for r in denials).most_common(),
+        "behavior_denials_by_rule": sorted(behavior_limits.items(), key=lambda item: (-item[1], item[0])),
         "denials_by_tool": Counter(r.get("action") for r in denials).most_common(),
         "denials_by_subject": Counter(r.get("subject") or "-" for r in denials).most_common(),
         "suggested_tools_by_deployment": {k: sorted(v) for k, v in sorted(tools_by_deployment.items())},
@@ -74,6 +80,10 @@ def observe_report(
     for title, key in (("By reason", "denials_by_reason"), ("By tool", "denials_by_tool"), ("By subject", "denials_by_subject")):
         typer.echo(f"Would-be denials {title.lower()}:")
         print_table([title.split()[1].upper(), "COUNT"], [list(item) for item in summary[key]], "  (none)")
+        typer.echo("")
+    if summary["behavior_denials_by_rule"]:
+        typer.echo("Simulated behavior denials by limit (observe mode):")
+        print_table(["LIMIT", "COUNT"], [list(item) for item in summary["behavior_denials_by_rule"]])
         typer.echo("")
     typer.echo("Suggested least-privilege tools (from observed allowed calls):")
     for deployment, tools in summary["suggested_tools_by_deployment"].items():

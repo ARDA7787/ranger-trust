@@ -28,34 +28,31 @@ The data boundary (``warpy.enforce.data``) reuses ``Denied``, ``subject_identity
 import json
 import math
 import re
+import sqlite3
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
+import httpx
 from pydantic import ValidationError
 
 from warpy.core import ids
-from warpy.core.bundle import TOOLS_SERVICE, AccessRequest, PolicyBundle, ToolManifest
+from warpy.core.behavior import BehaviorAnnotation
+from warpy.core.bundle import TOOLS_SERVICE, AccessRequest, AccessResult, PolicyBundle, PolicyOrigin, ToolManifest
 from warpy.core.canonical import canonical_json, digest
 from warpy.core.claims import CONTROL_ISSUER, GATEWAY_AUDIENCE, GrantClaims
 from warpy.core.evidence import AuthorityCheckpoint, DecisionRecord
 from warpy.core.scope import call_problems, matches
 from warpy.core.state import AuthorityState, GrantState
 from warpy.core.tokens import TYP_GRANT, TokenError, unverified_claims
+from warpy.enforce import behavior_guard
+from warpy.enforce.behavior_store import GuardOperation
+from warpy.enforce.errors import Denied as Denied, denial_fields
 from warpy.enforce.evidence_log import EvidenceLog, EvidenceWriteError
 from warpy.enforce.replica import Replica
 from warpy.ranger.pdp import RangerPdpClient
 
 _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
-
-
-class Denied(Exception):
-    """A pipeline check failed. ``reason`` is a stable reason code (CONTRACTS §8)."""
-
-    def __init__(self, reason: str, detail: str, op_hash: str | None = None) -> None:
-        super().__init__(f"{reason}: {detail}")
-        self.reason = reason
-        self.detail = detail
-        self.op_hash = op_hash
 
 
 @dataclass
@@ -84,6 +81,17 @@ class ToolDecision:
     policy_ids: list[str] = field(default_factory=list)
     authority: AuthorityCheckpoint | None = None
     record: DecisionRecord | None = None
+    behavior: BehaviorAnnotation | None = None
+    policy_origin: PolicyOrigin | None = None
+
+    @property
+    def error_fields(self) -> dict:
+        return denial_fields(self.behavior, self.policy_origin)
+
+    def deny(self, denied: Denied) -> None:
+        self.verdict, self.reason, self.detail = "deny", denied.reason, denied.detail
+        self.op_hash = denied.op_hash or self.op_hash
+        self.behavior, self.policy_origin = denied.behavior, denied.policy_origin
 
     @property
     def full_name(self) -> str:
@@ -93,80 +101,131 @@ class ToolDecision:
 class ToolDecider:
     """Decides tool calls for one gateway boundary."""
 
-    def __init__(self, boundary_id: str, replica: Replica, engine: RangerPdpClient, log: EvidenceLog, grant_jwks, mode: str = "enforce") -> None:
+    def __init__(
+        self, boundary_id: str, replica: Replica, engine: RangerPdpClient, log: EvidenceLog, grant_jwks,
+        mode: str = "enforce", *, clock: Callable[[], float] = time.time,
+    ) -> None:
         self.boundary_id = boundary_id
         self.replica = replica
         self.engine = engine
         self.log = log
-        self.grant_jwks = grant_jwks  # JwksCache (or StaticJwks) for control's issuer keys
+        self.grant_jwks = grant_jwks
         self.mode = mode
+        self.clock = clock
 
     def decide(self, token: str | None, server: str, tool_name: str, arguments: object, operation_id: str | None = None) -> ToolDecision:
         started = time.perf_counter()
         decision = ToolDecision(
             operation_id=operation_id or ids.new_id(ids.OPERATION),
-            server=server,
-            tool_name=tool_name,
-            enforced=self.mode == "enforce",
+            server=server, tool_name=tool_name, enforced=self.mode == "enforce",
         )
         chain: list[GrantState] = []
+        bundle: PolicyBundle | None = None
+        requests: list[AccessRequest] | None = None
         try:
             decision.grant = self._authenticate(token, decision)  # 1
             decision.tenant = decision.grant.tenant
-            self.replica.ensure_known(decision.grant.grant_id)  # a just-issued grant may not have streamed in yet
-            with self.replica.locked() as state:
+            self.replica.ensure_known(decision.grant.grant_id)
+            with self.log.locked_authority(self.replica) as (database, state):
                 decision.authority = self.replica.checkpoint()
-                if not decision.authority.fresh:  # 2
-                    raise Denied("stale_authority", "authority replica lease has expired")
+                require_fresh_authority(self.replica)  # 2
                 chain = self._check_chain(state, decision)  # 3
-                bundle = state.bundles.get(decision.tenant)  # 4
-                if bundle is None:
-                    raise Denied("policy_unavailable", f"no active policy bundle for tenant {decision.tenant!r}")
+                bundle = self._active_bundle(state, decision)  # 4
                 decision.policy_version = bundle.version
+                behavior_guard.require_available(database, self.log.guard_ready, self._operation(decision, chain))
                 decision.tool = bundle.tools.get(decision.full_name)  # 5
                 if decision.tool is None:
                     raise Denied("unknown_tool", f"tool {decision.full_name!r} is not in the active bundle")
                 self._canonicalize(decision, arguments)  # 6
                 self._check_scope(chain, decision)  # 7
                 self._check_purpose(bundle, chain[0], decision)  # 8
+                behavior_guard.check_limits(database, self._operation(decision, chain), bundle, self.clock())
                 requests = self._policy_requests(state, chain, decision)
             decision.policy_ids = ask_policy(self.engine, bundle, requests)  # 9
-            with self.replica.locked() as state:
-                # The PDP call can take long enough for authority to change.
-                require_fresh_authority(self.replica)
-                chain = self._check_chain(state, decision)
-                current_bundle = state.bundles.get(decision.tenant)
-                if current_bundle is None or current_bundle.version != bundle.version:
-                    raise Denied("policy_unavailable", "the active policy bundle changed during authorization")
-                if self._policy_requests(state, chain, decision) != requests:
-                    raise Denied("stale_authority", "standing policy inputs changed during authorization")
-                decision.authority = self.replica.checkpoint()
-                if decision.tool.risk == "high":  # 10
-                    self._check_approval(state, decision)
             decision.verdict, decision.reason = "allow", "allowed"
         except Denied as denied:
-            decision.verdict, decision.reason, decision.detail = "deny", denied.reason, denied.detail
-            decision.op_hash = denied.op_hash or decision.op_hash
-        latency_ms = (time.perf_counter() - started) * 1000
-        try:  # 11
-            decision.record = self.log.write(self._record(decision, chain, latency_ms))
+            decision.deny(denied)
         except EvidenceWriteError as exc:
-            decision.verdict, decision.reason, decision.detail = "deny", "evidence_unavailable", str(exc)
-            decision.dispatch = False
+            decision.deny(Denied("evidence_unavailable", str(exc)))
+
+        def prepare(database: sqlite3.Connection, state: AuthorityState) -> DecisionRecord:
+            now = self.clock()
+            if decision.reason == "grant_inactive" and decision.authority and decision.authority.fresh:
+                if self.log.guard_ready:
+                    behavior_guard.retire_blocks(database, state, self.boundary_id, decision.tenant, time.time())
+            if bundle is not None and decision.reason != "evidence_unavailable":
+                return self._admit(database, state, decision, bundle, requests, now, started)
+            return self._record(decision, chain, started, now)
+
+        try:
+            decision.record = self.log.write_decision(self.replica, prepare)
+        except EvidenceWriteError as exc:
+            decision.deny(Denied("evidence_unavailable", str(exc)))
             return decision
+        decision.behavior = decision.record.behavior
         decision.dispatch = decision.enforced and decision.verdict == "allow"
         return decision
 
-    def check_before_dispatch(self, decision: ToolDecision) -> None:
-        """Tie the persisted allow to the authority still present at dispatch."""
+    def _admit(
+        self, database: sqlite3.Connection, state: AuthorityState, decision: ToolDecision, bundle: PolicyBundle,
+        requests: list[AccessRequest] | None, now: float, started: float,
+    ) -> DecisionRecord:
+        chain: list[GrantState] = []
+        operation: GuardOperation | None = None
+        try:
+            require_fresh_authority(self.replica)
+            chain = self._check_chain(state, decision)
+            self._active_bundle(state, decision, version=bundle.version)
+            proposed = self._operation(decision, chain)
+            behavior_guard.require_available(database, self.log.guard_ready, proposed)
+            if requests is not None and self._policy_requests(state, chain, decision) != requests:
+                raise Denied("stale_authority", "standing policy inputs changed during authorization")
+            operation = proposed
+            if decision.verdict == "allow":
+                behavior_guard.check_limits(database, operation, bundle, now)
+                if decision.tool.risk == "high":
+                    self._check_approval(state, decision)
+        except Denied as denied:
+            decision.deny(denied)
+        decision.authority = self.replica.checkpoint()
+        record = self._record(decision, chain, started, now)
+        if operation is not None:
+            record = behavior_guard.record_activity(database, operation, bundle, record, decision.op_hash)
+        return record
+
+    def check_before_dispatch(self, decision: ToolDecision, on_checked: Callable[[], None] | None = None) -> None:
+        """Tie the persisted allow to current authority, schedule and containment."""
         if not decision.dispatch or decision.record is None or decision.authority is None:
             raise Denied("evidence_unavailable", "the tool call has no persisted allow")
-        with self.replica.locked() as state:
-            require_fresh_authority(self.replica, decision.authority)
-            if decision.chain_expires_at <= time.time():
-                raise Denied("grant_inactive", "the grant chain or credential expired before dispatch")
-            if decision.tool.risk == "high":
-                self._check_approval(state, decision)
+        try:
+            with self.log.locked_authority(self.replica) as (database, state):
+                require_fresh_authority(self.replica, decision.authority)
+                if decision.chain_expires_at <= time.time():
+                    raise Denied("grant_inactive", "the grant chain or credential expired before dispatch")
+                chain = self._check_chain(state, decision)
+                bundle = self._active_bundle(state, decision, version=decision.policy_version)
+                operation = self._operation(decision, chain)
+                behavior_guard.require_available(database, self.log.guard_ready, operation)
+                behavior_guard.check_schedule(operation, bundle, self.clock())
+                if decision.tool.risk == "high":
+                    self._check_approval(state, decision)
+                if on_checked is not None:
+                    on_checked()
+        except EvidenceWriteError as exc:
+            raise Denied("evidence_unavailable", str(exc)) from exc
+
+    def _operation(self, decision: ToolDecision, chain: list[GrantState]) -> GuardOperation:
+        return GuardOperation(
+            "gateway", self.boundary_id, chain, decision.full_name, decision.enforced, decision.resource,
+        )
+
+    def _active_bundle(self, state: AuthorityState, decision: ToolDecision, version: str | None = None) -> PolicyBundle:
+        bundle = state.bundles.get(decision.tenant)
+        if bundle is None:
+            raise Denied("policy_unavailable", f"no active policy bundle for tenant {decision.tenant!r}")
+        if version is not None and bundle.version != version:
+            raise Denied("policy_unavailable", "the active policy bundle changed during authorization")
+        return bundle
 
     # ----- the steps -----------------------------------------------------------
 
@@ -236,7 +295,7 @@ class ToolDecider:
         if approval is None or approval.tenant != decision.tenant or approval.expires_at <= time.time():
             raise Denied("approval_required", f"{decision.full_name} is high risk and needs an approval of this exact operation", decision.op_hash)
 
-    def _record(self, decision: ToolDecision, chain: list[GrantState], latency_ms: float) -> DecisionRecord:
+    def _record(self, decision: ToolDecision, chain: list[GrantState], started: float, now: float) -> DecisionRecord:
         grant = decision.grant
         root = chain[-1] if chain else None
         restrictions = {k: v for k, v in {"resource": decision.resource, "recipient": decision.recipient}.items() if v is not None}
@@ -246,7 +305,7 @@ class ToolDecider:
             boundary="gateway",
             boundary_id=self.boundary_id,
             operation_id=decision.operation_id,
-            workflow_id=grant.root_grant_id if grant else None,
+            workflow_id=root.grant_id if root else (grant.root_grant_id if grant else None),
             verdict=decision.verdict,
             enforced=decision.enforced,
             reason=decision.reason,
@@ -257,7 +316,7 @@ class ToolDecider:
             subject=root.subject if root else (grant.sub if grant else None),
             deployment_id=grant.act.sub if grant else None,
             run_id=grant.act.run if grant else None,
-            mandate_id=grant.mandate_id if grant else None,
+            mandate_id=root.mandate_id if root else (grant.mandate_id if grant else None),
             purpose=grant.purpose if grant else None,
             purpose_version=grant.purpose_version if grant else None,
             action=decision.full_name,
@@ -268,8 +327,10 @@ class ToolDecider:
             policy_ids=decision.policy_ids,
             authority=decision.authority or self.replica.checkpoint(),
             coverage="enforced" if decision.enforced else "observable",
-            decided_at=time.time(),
-            latency_ms=round(latency_ms, 3),
+            decided_at=now,
+            latency_ms=round((time.perf_counter() - started) * 1000, 3),
+            policy_origin=decision.policy_origin,
+            behavior=decision.behavior,
         )
 
 
@@ -317,11 +378,11 @@ def subject_identity(state: AuthorityState, root: GrantState) -> tuple[str, list
     if root.mandate_id is not None:
         mandate = state.mandates.get(root.mandate_id)
         if mandate is None:
-            raise Denied("policy_denied", f"mandate {root.mandate_id} is unknown")
+            raise Denied("policy_denied", f"mandate {root.mandate_id} is unknown", policy_origin="missing_identity")
         return mandate.mandate_id, [mandate.department]
     principal = state.principals.get(root.subject)
     if principal is None:
-        raise Denied("policy_denied", f"subject {root.subject} is unknown")
+        raise Denied("policy_denied", f"subject {root.subject} is unknown", policy_origin="missing_identity")
     return principal.principal_id, list(principal.groups)
 
 
@@ -348,14 +409,27 @@ def ask_policy(engine: RangerPdpClient, bundle: PolicyBundle, requests: list[Acc
     Returns the matching policy IDs. Any engine error is a deny.
     """
     try:
-        subject, deployment = engine.authorize(bundle, requests)
+        results = engine.authorize(bundle, requests)
+    except httpx.TimeoutException as exc:
+        raise Denied("policy_denied", "policy engine timed out", policy_origin="pdp_timeout") from exc
+    except httpx.HTTPError as exc:
+        raise Denied("policy_denied", "policy engine is unreachable", policy_origin="pdp_unreachable") from exc
     except Exception as exc:
-        raise Denied("policy_denied", f"policy engine error: {exc}") from exc
+        raise Denied("policy_denied", f"policy engine error: {exc}", policy_origin="pdp_invalid_reply") from exc
+    if not isinstance(results, (list, tuple)) or len(results) != 2 or any(
+        not isinstance(result, AccessResult) for result in results
+    ):
+        raise Denied("policy_denied", "unexpected policy results", policy_origin="pdp_invalid_reply")
+    subject, deployment = results
     if not subject.allowed:
-        raise Denied("policy_denied", subject.reason)
+        origin = subject.origin if subject.origin not in {None, "allowed"} else "pdp_invalid_reply"
+        raise Denied("policy_denied", subject.reason, policy_origin=origin)
     if not deployment.allowed:
-        raise Denied("deployment_denied", deployment.reason)
-    return [r.policy_id for r in (subject, deployment) if r.policy_id]
+        origin = deployment.origin if deployment.origin not in {None, "allowed"} else "pdp_invalid_reply"
+        if origin == "policy_denied":
+            origin = "deployment_denied"
+        raise Denied("deployment_denied", deployment.reason, policy_origin=origin)
+    return [result.policy_id for result in results if result.policy_id]
 
 
 def _has_type(value: object, type_: str) -> bool:

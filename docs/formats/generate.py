@@ -12,6 +12,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from warpy.core.behavior import AnomalyRecord, AnomalyReport
 from warpy.core.bundle import PolicyBundle
 from warpy.core.claims import GrantClaims, OperationClaims
 from warpy.core.evidence import DecisionRecord, Outcome
@@ -61,6 +62,8 @@ SCHEMAS: dict[str, type[BaseModel]] = {
     "data-receipt": DataReceipt,
     "policy-bundle": PolicyBundle,
     "export-bundle": ExportBundle,
+    "anomaly-report": AnomalyReport,
+    "anomaly-record": AnomalyRecord,
 }
 
 

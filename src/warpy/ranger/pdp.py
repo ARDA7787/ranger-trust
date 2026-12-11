@@ -8,13 +8,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from ipaddress import ip_address
+from typing import Literal
 from urllib.parse import quote
 from uuid import uuid4
 
 import httpx
 from pydantic import BaseModel, StrictInt, StrictStr
 
-from warpy.core.bundle import DATA_SERVICE, TOOLS_SERVICE, AccessRequest, AccessResult, PolicyBundle
+from warpy.core.bundle import DATA_SERVICE, TOOLS_SERVICE, AccessRequest, AccessResult, PolicyBundle, PolicyOrigin
 
 RESOURCE_LEVELS = {
     TOOLS_SERVICE: ("tenant", "server", "tool", "purpose", "deployment", "recipient", "target_deployment"),
@@ -26,6 +27,8 @@ PROBE_RESOURCES = {
     DATA_SERVICE: {"dataset": "warpy-policy-probe"},
 }
 CONTEXT_LEVELS = frozenset({"purpose", "deployment", "recipient", "target_deployment"})
+_REQUIRED_CONTEXT = {"invoke": "purpose", "select": "purpose", "delegate": "target_deployment"}
+_RangerDecision = Literal["ALLOW", "DENY", "NOT_DETERMINED", "PARTIAL"]
 
 
 def resource_value(level: str, value: str) -> str:
@@ -52,7 +55,7 @@ class _Policy(BaseModel):
 
 
 class _Access(BaseModel):
-    decision: StrictStr
+    decision: _RangerDecision
     policy: _Policy | None = None
 
 
@@ -62,12 +65,16 @@ class _Permission(BaseModel):
 
 class _RangerReply(BaseModel):
     requestId: StrictStr
-    decision: StrictStr
-    permissions: dict[str, _Permission] = {}
+    decision: _RangerDecision
+    permissions: dict[str, _Permission]
+
+
+class _MissingIdentity(ValueError):
+    """The request does not bind a caller or the authority for this operation."""
 
 
 class RangerPdpClient:
-    """Call a configured Ranger PDP and require recognized policy metadata on allows."""
+    """Accept only a correlated Ranger verdict with an active policy revision."""
 
     def __init__(
         self,
@@ -115,26 +122,46 @@ class RangerPdpClient:
     def _authorize(self, bundle: PolicyBundle, request: AccessRequest) -> AccessResult:
         try:
             payload = _request_body(bundle.tenant, request)
+        except _MissingIdentity:
+            return _deny("missing_identity", "Ranger request is missing trusted identity or context")
+        except (ValueError, KeyError):
+            return _deny("pdp_invalid_reply", "Ranger authorization request is invalid")
+
+        try:
             response = self._client.post(self._url, json=payload, headers=self._headers, timeout=self._timeout)
             response.raise_for_status()
+        except httpx.TimeoutException:
+            return _deny("pdp_timeout", "Ranger authorization timed out")
+        except httpx.HTTPError:
+            return _deny("pdp_unreachable", "Ranger authorization is unavailable")
+
+        try:
             result = _RangerReply.model_validate_json(response.content)
-            if result.requestId != payload["requestId"]:
-                raise ValueError("Ranger returned a different request ID")
-            if result.decision != "ALLOW":
-                return AccessResult(allowed=False, reason="Ranger denied the requested permission")
             access = result.permissions[request.access].access
-            policy = access.policy
-            if access.decision != "ALLOW" or policy is None or policy.id < 0 or policy.version < 0:
-                raise ValueError("Ranger allow is missing a matching permission and policy version")
-            policy_id = str(policy.id)
-            if bundle.ranger_policy_versions.get(policy_id) != policy.version:
-                return AccessResult(allowed=False, reason="Ranger policy version does not match the active bundle")
-            return AccessResult(
-                allowed=True, reason="Ranger allowed the requested permission",
-                policy_id=policy_id, policy_version=policy.version,
-            )
-        except (httpx.HTTPError, ValueError, KeyError):
-            return AccessResult(allowed=False, reason="Ranger authorization is unavailable or invalid")
+        except (ValueError, KeyError):
+            return _deny("pdp_invalid_reply", "Ranger authorization reply is invalid")
+        if result.requestId != payload["requestId"] or access.decision != result.decision:
+            return _deny("pdp_invalid_reply", "Ranger authorization reply does not match the request")
+        if result.decision not in {"ALLOW", "DENY"}:
+            return _deny("pdp_invalid_reply", "Ranger did not return a determinate policy decision")
+
+        # A stale refusal must fail closed without counting against the caller.
+        policy = access.policy
+        if policy is None or policy.id < 0 or policy.version < 0:
+            return _deny("pdp_invalid_reply", "Ranger authorization has no valid policy metadata")
+        policy_id = str(policy.id)
+        if bundle.ranger_policy_versions.get(policy_id) != policy.version:
+            return _deny("pdp_stale_revision", "Ranger policy version does not match the active bundle")
+        if result.decision == "DENY":
+            return _deny("policy_denied", "Ranger denied the requested permission")
+        return AccessResult(
+            allowed=True, origin="allowed", reason="Ranger allowed the requested permission",
+            policy_id=policy_id, policy_version=policy.version,
+        )
+
+
+def _deny(origin: PolicyOrigin, reason: str) -> AccessResult:
+    return AccessResult(allowed=False, origin=origin, reason=reason)
 
 
 def _loopback(host: str) -> bool:
@@ -147,14 +174,17 @@ def _loopback(host: str) -> bool:
 
 
 def _request_body(tenant: str, request: AccessRequest) -> dict:
-    if request.resource.get("tenant") != tenant:
-        raise ValueError("Ranger request tenant differs from its policy bundle")
+    if not tenant or request.resource.get("tenant") != tenant or not request.user.strip():
+        raise _MissingIdentity("Ranger request has no verified tenant or requester")
     levels = RESOURCE_LEVELS[request.service]
     access_types = {"invoke", "delegate"} if request.service == TOOLS_SERVICE else {"select"}
     if request.access == "probe" and request.user == POLICY_PROBE_USER:
         access_types.add("probe")
     if request.access not in access_types:
         raise ValueError("unknown Ranger permission")
+    required_context = _REQUIRED_CONTEXT.get(request.access)
+    if required_context and not request.context.get(required_context, "").strip():
+        raise _MissingIdentity(f"Ranger request needs {required_context}")
     values = []
     for level in levels:
         source = request.context if level in CONTEXT_LEVELS else request.resource

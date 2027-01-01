@@ -84,6 +84,22 @@ def test_subject_revoke_with_resource_filter(control):
     assert status(control, c185) == status(control, dev) == "active"
 
 
+def test_withdrawing_one_purpose_keeps_her_other_grant_on_the_same_case(control):
+    """Person, case and tool are the same. Only the authority differs."""
+    bundle = acme_bundle(version="v2")
+    bundle["purposes"]["quality-sampling"]["trusted_issuers"].append("claims-system")
+    control.activate(bundle)
+    review = control.task_grant()
+    child = control.child_grant(review["access_token"])
+    sampling = control.task_grant(purpose="quality-sampling", purpose_version=1)
+    result = control.post(
+        "/v1/subjects/maya/revoke", {"reason": "withdraw", "purpose": "claim-review", "resource": "case:C-184"}
+    )
+    assert result["grant_ids"] == sorted([review["grant_id"], child["grant_id"]])
+    assert status(control, review) == status(control, child) == "revoked"
+    assert status(control, sampling) == "active"
+
+
 def test_claims_system_token_can_revoke_subject(control):
     grant = control.task_grant()
     response = control.client.post(

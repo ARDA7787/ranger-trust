@@ -52,6 +52,7 @@ EXPECTED_OUTCOMES = {
     "withdraw.queued": (False, "grant_inactive"),
     "withdraw.specialist": (False, "grant_inactive"),
     "withdraw.reader": (False, "grant_inactive"),
+    "withdraw.maya_same_case": (True, ""),
     "withdraw.maya_other_case": (True, ""),
     "withdraw.dev": (True, ""),
     "withdraw.nightly": (True, ""),
@@ -232,6 +233,8 @@ def run_demo(stack: Stack, out: Callable[[str], None] = print) -> list[Step]:
                     lambda: specialist.call_tool("claims/read_documents", {"case_id": CASE}))
         say.attempt("withdraw.reader", "The reader's grandchild grant is used after withdrawal",
                     lambda: reader.call_tool("claims/read_documents", {"case_id": CASE}))
+    say.attempt("withdraw.maya_same_case", "Maya reads the same case under her independent quality-sampling grant",
+                lambda: get_claim(quality, CASE))
     say.attempt("withdraw.maya_other_case", "Maya reads under her independent grant for C-185",
                 lambda: get_claim(other_maya, SECOND_CASE))
     say.attempt("withdraw.dev", "Dev reads under his own grant", lambda: get_claim(dev, DEV_CASE))
